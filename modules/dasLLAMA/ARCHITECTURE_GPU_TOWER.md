@@ -20,9 +20,14 @@ A tower driver is a GPU driver file that serves a family's encoder or synthesis 
 hook seats - stage slots the CPU chain calls and the driver fills. Every hook a tower serves
 through is registered by an `[init]` of that tower's driver files: a seat, a drop hook, or a
 reload or weights-epoch listener. The registrations run in `dasllama_metal_tower_register` (the
-Metal tower), `dasllama_vulkan_tower_register` (the Vulkan tower) and
-`dasllama_vulkan_tts_register` (the Vulkan TTS driver, the Vulkan tower's TTS seats), so the
-hooks a function can reach are the ones those three register.
+Metal tower), `dasllama_vulkan_tower_register` (the Vulkan tower), `dasllama_vulkan_tts_register`
+(the Vulkan TTS driver, the Vulkan tower's TTS seats) and `dasllama_cuda_tower_register` (the CUDA
+tower), so the hooks a function can reach are the ones those four register. The vision seats
+follow the GPU home: the Vulkan tower's `vulkan_tower_install_vision` and the CUDA tower's
+`cuda_tower_install_vision` are each registered under their home's name (`register_gpu_home`), run at
+`[init]` only where that home is asked for (`gpu_want_cuda`), and run again when `set_gpu_home`
+moves the tier; the audio, ASR-decoder, translation and TTS seats stay the Vulkan tower's under
+either home (`ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`).
 
 A gate covers a hook when it asserts the hook's counter rising on a leg where that hook is the
 only reachable hook raising it; `REVIEW_TOWER.md` names the counter each hook kind raises.
@@ -86,8 +91,7 @@ stacked row is the same memory read at the wider row. The tail's GEMMs read the 
 f32 tile, so the tail seat serves it on an f32 tower whose widths sit on that tile's lattice
 (`tw_tail_shape_ok`) and serves the blocks alone otherwise - a q8 tower's projector planes are not
 on the device - answering which it served (`TowerTailServed`), so the CPU tail runs exactly when
-the device one did not. Its engage counter is `metal_tower_tail_encodes`, its lever
-`set_metal_tower_tail`.
+the device one did not. Its engage counter is `metal_tower_tail_encodes`.
 
 The vision chains run their ends on the device too. Every vision chain takes the image planes, not
 the stem's columns: the chain uploads them (`tw_planes_up`) and runs the patch im2col on the device
@@ -107,8 +111,8 @@ two clamps (`g4v_tail_body`). With the tail on the device the soft tokens alone 
 rows stay there. The vision chains serve both weight lanes: an exact tower's block GEMMs ride the f32
 tiles over the blob (the crowned halfword twin where the crown compiles it), a q8 tower's the prefill
 ladder's q8 GEMM over the vision q8 slab (`g_tw_q8_vis`: the family's block regions repacked once a
-tower beside the audio slab, `tw_q8_attach_vis` over the family's block list - `ln_block_regions` over
-`gemma3v_ln_offs`, `qwen3v_block_regions` with the fused qkv split three ways, `gemma4v_block_regions` -
+tower beside the audio slab, `tw_q8_attach_vis` over the family's block list - `gemma3v_all_regions`,
+`qwen3v_block_regions` with the fused qkv split three ways, `gemma4v_all_regions` -
 keyed by the tower's q8 planes and their scales) with the half feed where the ladder reads one (`pf_q8_mm_half`), so a pinned q8 tower
 serves on the driver and declines nothing; the families register the f32 lane as served, so the policy
 prefers the file's planes under the tower.
@@ -153,7 +157,7 @@ compiled the half GEMM (`pf_hmm_ready`): `fc_twin_attach` converts the whole blo
 the device once a blob, at the f32 element offsets, and the half x half tensor GEMM serves each
 site over it with X converted into one shared half panel. The twin holds the halves the f16-staged tile stamp rounds a tile at
 a time, so the route changes the GEMM, not the values it multiplies; the file is f32, so no image
-carries this twin (`ARCHITECTURE_IMAGE.md#image-tower-twin-plane` is the f16-source form) and it
+carries this twin (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-tower-twin-plane` is the f16-source form) and it
 drops with the weights epoch and the tower shutdown. GigaAM's exact lane needs no device twin: its
 block GEMMs are the carrier's own halfwords (`wblob`), bound as the GEMM plane directly, and its q8 lane
 reads the q8 slab (`ARCHITECTURE_MEDIA_ASR.md#gigaam-planes`). `DASLLAMA_METAL_TOWER_F16=0` pins the f32
@@ -186,8 +190,9 @@ pad). The rel table is built on the device at the head of every FastConformer co
 (the shared `GkRelSinCos` into the context's zero-padded table, canary's and parakeet's alike), so
 no session table is uploaded. The seat answers -1 with nothing counted on a
 q8 model, a clip whose first conv output passes 1 GB (about five minutes of audio), a shape off
-the lattice, `set_metal_parakeet_front(false)`, a scratch buffer it cannot take or a failed command
-buffer: the CPU front runs then and the block seat serves behind it, counting its own declines. `metal_tower_stats().convs` counts the encodes whose front ran on the device.
+the lattice, a model that is not the Metal-flavored image, a scratch buffer it cannot take or a failed command
+buffer: a CPU image's encode then runs whole on the CPU, and a Metal-flavored image's refuses (`tower_cpu_refuse`).
+`metal_tower_stats().convs` counts the encodes whose front ran on the device.
 
 ### The tower driver's StyleTTS2 synthesis chain {#tower-tts-chain}
 

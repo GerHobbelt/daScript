@@ -583,6 +583,8 @@ JIT compilation and code-generation tests. None have `expect` directives. The sl
 
 | File | Description | Expects errors |
 |---|---|---|
+| _cmres_block_common.das | *(helper)* Invokes a callback while returning a separate aggregate | |
+| cmres_block.das | Captured returned locals retain copied values, moved array ownership, and nested read access | |
 | _glob.das | *(helper)* Shared module defining `AAA = 10` | |
 | _helper_foo.das | *(helper)* Module providing `TestObjectFoo` struct and `testFoo` function | |
 | _helper_macro_uninferred.das | *(helper)* `[bad_emitter]` structure_macro that adds an un-inferred function during patch | |
@@ -608,7 +610,7 @@ JIT compilation and code-generation tests. None have `expect` directives. The sl
 | failed_auto_infer.das | Auto type inference failures - missing overloads, wrong types | **expect** `31101` `31102:8` `30304:2` `30105:1` `30102:2` `30106` `30113` `31300` |
 | auto_infer_success.das | Successful auto type inference - generics, dim, static_if, variants | |
 | auto_ref_and_move_ret.das | Auto ref alias and move return of array | |
-| bin_serializer.das | `binary_save`/`binary_load` - struct with bool, int, float, array, fixed_array fields | |
+| bin_serializer.das | `binary_save`/`binary_load` - struct with bool, int, float, array, fixed_array fields; a null lambda field round-trips unset | |
 | bitfields.das | Bitfield operations - 32-bit and 64-bit, operators, `typeinfo` | |
 | block.das | Block creation and invocation | |
 | block_invoke.das | Block invocation - twice, nested chaining, value capture, ref passing | |
@@ -975,6 +977,7 @@ Coverage of per-iteration `finally` semantics across every loop form. Each cell 
 | File | Description | Expects errors |
 |---|---|---|
 | _cuda_common.das | *(helper)* Shared fixtures - the kernel classes every suite emits, CPU-runs and launches, plus the declared census | |
+| test_cuda_cache_read_cleanup.das | CPU fault injection checks cache-hit ownership and failed-read buffer release before compilation | |
 | test_cuda_plumbing.das | Host gate - driver and NVRTC, the cubin cache, a hand-written kernel launched with the struct-of-pointers parameter blob, graphs, the boost's refusals and panics, the leak gate | |
 | test_cuda_emit.das | Emitted text shape of every construct family on the fixtures, plus every fixture's text through NVRTC for the card present | |
 | test_cuda_census.das | Census gate - union of construct kinds the emitter records across every fixture == `declared_cuda_census`, both directions | |

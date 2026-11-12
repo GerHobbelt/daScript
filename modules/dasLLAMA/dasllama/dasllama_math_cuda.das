@@ -180,12 +180,11 @@ def private cud_bake_tag : string {
 //! (a config disagreeing with this process' knobs would write a lane whose identity lies about its plan: fail closed, name both);
 //! the card's own budget stands in for a dry config's, since the home arms off a device alone
 def private cud_dry_bake_arm(v : DlimVulkanConfig) : bool {
-    return false if (!cuda_moe_gpu_arm())
-    if (v.home != "cuda") {
+    if (v.home != "cuda") {   // the home is refused before the device is asked, as the vulkan arm does, so a foreign home fails by name on any box
         to_log(LOG_ERROR, "dasLLAMA cuda tier: dry-bake config names home '{v.home}' - this process bakes the cuda lane alone (a config another home wrote mints there)\n")
         return false
     }
-    return false if (!dlim_dry_wants_ok(v, "cuda"))
+    return false if (!cuda_moe_gpu_arm() || !dlim_dry_wants_ok(v, "cuda"))
     cud_mint_dry(true)
     cud_mint_dry_budget(v.vram_mb * 1_000_000l)
     return true
@@ -206,7 +205,7 @@ def private cud_mirror_slack : int64 => RDEC_MIR_SLACK
 def dasllama_math_cuda_register() {
     register_kernel_backend(KernelBackend(name = "cuda", mm = @@cuda_no_gemv, batch = @@cuda_no_batch,
         group3 = @@cuda_no_group3, repack = @@cuda_repack_noop,
-        needs_repack = false, priority = -1, available = @@cuda_backend_available))   //! the witness answers under either home
+        needs_repack = false, batch_only = true, priority = -1, available = @@cuda_backend_available))   //! the witness answers under either home
     register_gpu_home("cuda", @@cuda_install_seats)
     return if (!gpu_want_cuda())
     cuda_install_seats()

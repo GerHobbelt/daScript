@@ -42,7 +42,7 @@ def private metal_blob_off_ok(off : int64; fmt : KqFmt) : bool {
     if (fmt == KqFmt.q8) return off % 256l == 0l
     if (fmt == KqFmt.k6 || fmt == KqFmt.iq4xs || fmt == KqFmt.iq3s4 || fmt == KqFmt.k3 || fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2s || fmt == KqFmt.iq2xs || fmt == KqFmt.iq2xxs) return off % 512l == 0l
     if (fmt == KqFmt.q51) return off % 128l == 0l   // (off/32)*20 and (off/32)*4 both 16B-aligned
-    if (fmt == KqFmt.iq4nl32 || fmt == KqFmt.q4032 || fmt == KqFmt.q5032) return off % 256l == 0l   // (off/32)*16 or *20, and (off/32)*2, all 16B-aligned
+    if (fmt == KqFmt.iq4nl32 || fmt == KqFmt.q4032 || fmt == KqFmt.q5032 || kq_mlx_affine(fmt)) return off % 256l == 0l   // (off/32)*16, *20 or *32, and (off/32)*2, all 16B-aligned
     return true
 }
 
@@ -111,18 +111,21 @@ def private metal_blob_layout_ok(t : Model) : bool {
             }
         }
     }
-    if (c.hyper_conn) {   // qwen4exp: the mixers' q8 down/up planes bind per site, the head pair once
+    if (c.hyper_conn) {
         for (si in range64(long_length(t.hc_down_offs))) {
-            if (!metal_blob_off_ok(t.hc_down_offs[si], KqFmt.q8) || !metal_blob_off_ok(t.hc_up_offs[si], KqFmt.q8)) {
+            let f = hc_site_fmts(t, si)
+            if (!metal_blob_off_ok(t.hc_down_offs[si], f.down) || !metal_blob_off_ok(t.hc_up_offs[si], f.up)) {
                 return false
             }
         }
-        if (!metal_blob_off_ok(t.hc_head_down_off, KqFmt.q8) || !metal_blob_off_ok(t.hc_head_up_off, KqFmt.q8)
-                || (c.n_layer_nextn > 0l && (!metal_blob_off_ok(t.mtp_hc_head_down_off, KqFmt.q8) || !metal_blob_off_ok(t.mtp_hc_head_up_off, KqFmt.q8)))) {
+        let hf = hc_site_fmts(t, hc_head_site(c))
+        let mf = hc_site_fmts(t, hc_head_site(c) + 1l)
+        if (!metal_blob_off_ok(t.hc_head_down_off, hf.down) || !metal_blob_off_ok(t.hc_head_up_off, hf.up)
+                || (c.n_layer_nextn > 0l && (!metal_blob_off_ok(t.mtp_hc_head_down_off, mf.down) || !metal_blob_off_ok(t.mtp_hc_head_up_off, mf.up)))) {
             return false
         }
     }
-    if (has_ple_ngram(c) && (!metal_blob_off_ok(t.ple_key_off, KqFmt.q8) || !metal_blob_off_ok(t.ple_val_off, KqFmt.q8))) {
+    if (has_ple_ngram(c) && (!metal_blob_off_ok(t.ple_key_off, ple_kv_fmts(t).key) || !metal_blob_off_ok(t.ple_val_off, ple_kv_fmts(t).val))) {
         return false
     }
     let cls_fmt = c.shared_weights ? t.emb_fmt : t.wcls_fmt
@@ -199,21 +202,33 @@ def metal_blob_fill_blocks(t : Model; b0, nblk : int64; var dst : array<uint8>) 
 [arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane")]
 def metal_blob_scale_plane(var t : Model; name : string) : bool {
     var f = KqFmt.q8
-    if (!(name |> ends_with("s")) || !kq_fmt_of_name(slice(name, 0, length(name) - 1), f) || !kq_sb(f) || f == KqFmt.q40 || f == KqFmt.iq4nl || f == KqFmt.nv4) {
+    if (!(name |> ends_with("s")) || !kq_fmt_of_name(slice(name, 0, length(name) - 1), f) || !kq_sb(f) || !metal_kq_scale_moves(f)) {
         return false
     }
-    if (empty(t.kq[int(f)].s)) {
-        return true
+    if (!empty(t.kq[int(f)].s)) {
+        metal_kq_scale_form(f, t.kq[int(f)].s)
     }
-    if (f == KqFmt.k4 || f == KqFmt.k5) {
-        // the 16B verbatim disk scale block per superblock; the 4B pad is repack scratch a blob model never uses
-        compact_kq_scale_strip(t.kq[int(f)].s)
-        return true
-    }
-    var @exact_size xc : array<uint8>
-    kq_split_scale_plane(f, unsafe(addr<uint8 const?>(t.kq[int(f)].s[0])), long_length(t.kq[int(f)].s) / kq_ssb(f), xc)
-    t.kq[int(f)].s <- xc
     return true
+}
+
+//! A superblock format's Metal scale form differs from the engine's plane: every format but q40, iq4nl and nv4, which serve as
+//! they are
+def metal_kq_scale_moves(f : KqFmt) : bool => f != KqFmt.q40 && f != KqFmt.iq4nl && f != KqFmt.nv4
+
+//! A K-quant scale plane `ks` of `f` put into its Metal device form in place: k4/k5 the 16-byte disk block a superblock,
+//! a non-superblock or empty plane and a format `metal_kq_scale_moves` leaves as they are, every other format split into
+//! scale and d rows (`kq_split_scale_plane`) - the one place a format's Metal scale form is decided, for every caller.
+[arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane")]
+def metal_kq_scale_form(f : KqFmt; var ks : array<uint8>) {
+    return if (!kq_sb(f) || empty(ks))
+    if (f == KqFmt.k4 || f == KqFmt.k5) {
+        compact_kq_scale_strip(ks)
+    } elif (metal_kq_scale_moves(f)) {
+        var @exact_size xc : array<uint8>
+        kq_split_scale_plane(f, unsafe(addr<uint8 const?>(ks[0])), long_length(ks) / kq_ssb(f), xc)
+        delete ks
+        ks <- xc
+    }
 }
 
 //! Commit `t` to the metal blob flavor WITHOUT building the big plane: the kq scale strips take
@@ -480,22 +495,24 @@ def private collect_q8_regions(t : Model; var regs : array<StreamReg>) {
     if (c.n_layer_nextn > 0l && t.mtp_ehproj_fmt == KqFmt.q8) {   // NextN eh_proj: 2*dim -> dim
         push_repack(regs, 0, t.mtp_ehproj_off, 2l * dim, dim)
     }
-    if (c.hyper_conn) {   // qwen4exp mixers: per (layer, site) down [low_rank x hc_dim] + up [hc_dim x low_rank], and the head pair
+    if (c.hyper_conn) {
         let hcd = hc_dim(c)
         for (si in range64(long_length(t.hc_down_offs))) {
-            push_repack(regs, 0, t.hc_down_offs[si], hcd, c.hc_low_rank)
-            push_repack(regs, 0, t.hc_up_offs[si], c.hc_low_rank, hcd)
+            push_q8_repack(regs, hc_site_fmts(t, si).down, t.hc_down_offs[si], hcd, c.hc_low_rank)
+            push_q8_repack(regs, hc_site_fmts(t, si).up, t.hc_up_offs[si], c.hc_low_rank, hcd)
         }
-        push_repack(regs, 0, t.hc_head_down_off, hcd, c.hc_low_rank)
-        push_repack(regs, 0, t.hc_head_up_off, c.hc_low_rank, hcd)
+        let hf = hc_site_fmts(t, hc_head_site(c))
+        push_q8_repack(regs, hf.down, t.hc_head_down_off, hcd, c.hc_low_rank)
+        push_q8_repack(regs, hf.up, t.hc_head_up_off, c.hc_low_rank, hcd)
         if (c.n_layer_nextn > 0l) {   // the draft head's own head mixer pair
-            push_repack(regs, 0, t.mtp_hc_head_down_off, hcd, c.hc_low_rank)
-            push_repack(regs, 0, t.mtp_hc_head_up_off, c.hc_low_rank, hcd)
+            let mf = hc_site_fmts(t, hc_head_site(c) + 1l)
+            push_q8_repack(regs, mf.down, t.mtp_hc_head_down_off, hcd, c.hc_low_rank)
+            push_q8_repack(regs, mf.up, t.mtp_hc_head_up_off, c.hc_low_rank, hcd)
         }
     }
     if (has_ple_ngram(c)) {   // qwen4exp n-gram side input: key [hc_dim x in] + value [dim x in] (the hash table is raw bytes, never repacked)
-        push_repack(regs, 0, t.ple_key_off, ple_in_dim(c), hc_dim(c))
-        push_repack(regs, 0, t.ple_val_off, ple_in_dim(c), dim)
+        push_q8_repack(regs, ple_kv_fmts(t).key, t.ple_key_off, ple_in_dim(c), hc_dim(c))
+        push_q8_repack(regs, ple_kv_fmts(t).val, t.ple_val_off, ple_in_dim(c), dim)
     }
 }
 
@@ -508,6 +525,13 @@ def private repack_q8_weights(var t : Model) {
 }
 
 // route one kq-tagged tensor to its format's plane pair (q8 tags no-op — those live in qblob)
+//! a q8-tagged plane's repack regions; a plane in another member's tag rides its own planes, which the q8 repack never reads
+def private push_q8_repack(var regs : array<StreamReg>; fmt : KqFmt; off, n, d : int64) {
+    if (fmt == KqFmt.q8) {
+        push_repack(regs, 0, off, n, d)
+    }
+}
+
 def private push_repack_kq(var regs : array<StreamReg>; fmt : KqFmt; woff, n, d : int64) {
     if (kq_sb(fmt)) {
         push_repack(regs, kq_stream_code(fmt), woff, n, d)
@@ -1064,28 +1088,44 @@ def moe_gpu_gather_stack_mx4(t : Model; woff : int64; n, rows, slice_rows : int6
 // row-major per superblock in the k/k+16 nibble pairing, plus the device scale rows (decoded 20 B, or
 // the codebook formats' two words); grp<mr> interleave or disk-order in, identical device bytes out.
 [arch(at = "../ARCHITECTURE_CPU_KERNELS.md#kq-subblock-planes"), arch(at = "../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
+//! The MoE stack's kq gather: `rows` rows of format `fmt` from the Model's planes at `woff` into the device layout, `wq` and
+//! `ws` grown to hold them; the nv4 rows' site-scale word read a slice off the model's table.
 def moe_gpu_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice_rows : int64;
                             repacked : bool; mr : int64; var wq : array<uint8>; var ws : array<uint8>) {
+    let nsb = n / KQ_SUPERBLOCK_ELEMS
+    let qsb = kq_qsb(fmt)
+    let dssb = kq_ssb(fmt)
+    assert(rows * nsb * qsb <= 2147483647l, "GPU MoE kq stack exceeds the int32 gather-buffer rail")
+    wq |> grow_resize(rows * nsb * qsb)
+    ws |> grow_resize(rows * nsb * kq_dev_ssb(fmt))
+    var slice_site_words <- [for (sl in range64(fmt == KqFmt.nv4 ? rows / slice_rows : 0l)); float_bits_to_uint(site_scale(t.site_scale, fmt, woff + sl * slice_rows * n))]
+    unsafe {
+        let sb0 = woff / KQ_SUPERBLOCK_ELEMS
+        kq_gather_rows_dev(fmt, addr<uint8 const?>(t.kq[int(fmt)].q[sb0 * qsb]), addr<uint8 const?>(t.kq[int(fmt)].s[sb0 * dssb]),
+            n, rows, slice_rows, repacked, mr, wq, ws, 0l, 0l, slice_site_words)
+    }
+    delete slice_site_words
+}
+
+//! The kq gather's core over raw planes: `rows` x `n` prepared K-quant rows at `qp` with their scale rows at `sp` (the CPU backend's
+//! grp<mr> interleave a `slice_rows` slice where `repacked`, else disk order) into the device layout at byte `dst_q` of `wq` and
+//! `dst_s` of `ws`; `slice_site_words` a slice's site-scale word (nv4's), empty elsewhere. The MoE stack gather and the towers gather through it.
+def kq_gather_rows_dev(fmt : KqFmt; qp, sp : uint8 const?; n, rows, slice_rows : int64; repacked : bool; mr : int64;
+                       var wq : array<uint8>; var ws : array<uint8>; dst_q, dst_s : int64; slice_site_words : array<uint>) {
     let nsb = n / KQ_SUPERBLOCK_ELEMS
     let qsb = kq_qsb(fmt)    // quant plane stride per superblock (disk == device for quants)
     let dssb = kq_ssb(fmt)   // disk/plane scale stride; device rows decode to kq_dev_ssb(fmt)
     let dev_ssb = kq_dev_ssb(fmt)
     let two_word_row = kq_two_word_row(fmt)
-    assert(n % KQ_SUPERBLOCK_ELEMS == 0l, "GPU MoE kq gather: row length must be a superblock multiple")
-    assert(rows * nsb * qsb <= 2147483647l, "GPU MoE kq stack exceeds the int32 gather-buffer rail")
-    wq |> grow_resize(rows * nsb * qsb)
-    ws |> grow_resize(rows * nsb * dev_ssb)
+    assert(n % KQ_SUPERBLOCK_ELEMS == 0l, "GPU kq gather: row length must be a superblock multiple")
     let nslices = int(rows / slice_rows)
     let qrow = nsb * qsb
     let srow = nsb * dssb
     let ng = repacked ? slice_rows / mr : 0l
-    let nv4_site_scale_bits = fmt == KqFmt.nv4 ? float_bits_to_uint(site_scale(t, fmt, woff)) : 0u
     unsafe {
-        let sb0 = woff / KQ_SUPERBLOCK_ELEMS
-        let qp = addr<uint8 const?>(t.kq[int(fmt)].q[sb0 * qsb])
-        let sp = addr<uint8 const?>(t.kq[int(fmt)].s[sb0 * dssb])
-        var wqp = addr(wq[0])
-        var wsp = addr(ws[0])
+        var wqp = addr(wq[dst_q])
+        var wsp = addr(ws[dst_s])
+        let site_words = long_length(slice_site_words) > 0l ? addr<uint const?>(slice_site_words[0]) : null
         let nrows = nslices * int(slice_rows)
         let njobs = is_job_que_available() ? min(nrows, 4 * (get_total_hw_jobs() + 1)) : 1
         maybe_parallel_for(0, nrows, njobs) $(rowb, rowe) {   //! a row a unit: one slice alone still spreads over the lanes
@@ -1093,6 +1133,8 @@ def moe_gpu_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice
                 for (row in range(rowb, rowe)) {
                     let rr = int64(row)
                     let ri = rr % slice_rows
+                    // the nv4 row's fifth word: its slice's site scale (a slice is one expert's plane)
+                    let site_word = site_words != null ? site_words[(rr - ri) / slice_rows] : 0u
                     let sliceQ = (rr - ri) * qrow
                     let sliceS = (rr - ri) * srow
                     let grouped = repacked && ri < ng * mr
@@ -1181,7 +1223,7 @@ def moe_gpu_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice
                                     dsc[blk * 2l + 1l] = gs[blk * 2l * mr + 2l * r + 1l]
                                 }
                                 for (idx in range64(16l, 20l)) {
-                                    dsc[idx] = uint8((nv4_site_scale_bits >> uint((idx - 16l) * 8l)) & 0xFFu)
+                                    dsc[idx] = uint8((site_word >> uint((idx - 16l) * 8l)) & 0xFFu)
                                 }
                             } elif (fmt == KqFmt.k2) {   // the field-major grp header re-packs to [d][dmin][16 pair bytes]
                                 dsc[0] = gs[16l * mr + 2l * r]
@@ -1240,7 +1282,7 @@ def moe_gpu_gather_stack_kq(t : Model; fmt : KqFmt; woff : int64; n, rows, slice
                                     dsc[idx] = rs[idx]
                                 }
                                 for (idx in range64(dssb, KQ_DEV_SSB)) {
-                                    dsc[idx] = uint8((nv4_site_scale_bits >> uint((idx - 16l) * 8l)) & 0xFFu)
+                                    dsc[idx] = uint8((site_word >> uint((idx - 16l) * 8l)) & 0xFFu)
                                 }
                             } else {
                                 for (idx in range64(4l)) {   // f16 d + f16 dmin verbatim

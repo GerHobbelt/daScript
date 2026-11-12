@@ -426,7 +426,7 @@ def test_dn_metal_plane_formats(t : T?) {
         t |> success(dn_ba_metal_window_ok(m), "... and the expert-form GEMV the window's rows read")
         m.dnbeta_fmt[1] = KqFmt.iq3s4
         t |> success(dn_metal_ok(m) && dn_ba_metal_window_ok(m), "a lut-form IQ3_S beta plane has both forms")
-        for (f in [KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032]) {
+        for (f in [KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032, KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b]) {
             m.dnbeta_fmt[1] = f
             m.dnalpha_fmt[1] = f
             m.dnout_fmt[1] = f
@@ -447,9 +447,24 @@ def test_dn_metal_plane_formats(t : T?) {
 }
 
 [test]
+def test_discrete_unstamped_routed_planes(t : T?) {
+    t |> run("the discrete homes' decline names a routed or shared-expert plane in a member they stamp no kernel for") @(t : T?) {
+        var m <- moe_shell(KqFmt.k4)
+        t |> equal(discrete_unstamped_plane(m), "", "k4 stacks are stamped (the control)")
+        m.we2_fmt[1] = KqFmt.mlx4b
+        t |> equal(discrete_unstamped_plane(m), "the expert stack down plane of layer 1 is mlx4b")
+        m.we2_fmt[1] = KqFmt.k4
+        m.wsh3_fmt <- [KqFmt.k4, KqFmt.mlx8]
+        t |> equal(discrete_unstamped_plane(m), "the shared expert up plane of layer 1 is mlx8")
+        delete m
+    }
+}
+
+[test]
 def test_moe_metal_expert_formats(t : T?) {
     t |> run("the Metal routed block admits exactly the expert plane formats it has kernels for; every other format declines") @(t : T?) {
-        for (f in [KqFmt.q8, KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.k3, KqFmt.k2, KqFmt.q40, KqFmt.nv4, KqFmt.iq4xs, KqFmt.iq4nl, KqFmt.iq3s, KqFmt.iq3xxs, KqFmt.iq2s, KqFmt.iq2xs, KqFmt.iq2xxs, KqFmt.iq3s4]) {
+        for (f in [KqFmt.q8, KqFmt.q51, KqFmt.iq4nl32, KqFmt.q4032, KqFmt.q5032, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.k3, KqFmt.k2, KqFmt.q40, KqFmt.nv4, KqFmt.iq4xs, KqFmt.iq4nl, KqFmt.iq3s, KqFmt.iq3xxs, KqFmt.iq2s, KqFmt.iq2xs, KqFmt.iq2xxs, KqFmt.iq3s4,
+                   KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b]) {
             var m <- moe_shell(f)
             t |> success(moe_metal_ok(m), "{f} expert planes are served")
             delete m
@@ -457,6 +472,10 @@ def test_moe_metal_expert_formats(t : T?) {
         var mx <- moe_shell(KqFmt.mx4)
         t |> success(!moe_metal_ok(mx), "an mx4 expert plane tag declines the routed block (the mx4 stacks key off `experts_mx4`)")
         delete mx
+        var m6 <- moe_shell(KqFmt.mlx6b)
+        t |> success(!moe_metal_ok(m6), "an mlx6b expert stack declines the routed block: the 6-bit member stamps no routed form")
+        t |> success(!moe_site_ok(KqFmt.mlx6b, 0l, 64l), "... and moe_site_ok agrees")
+        delete m6
         var mixed <- moe_shell(KqFmt.k4)
         mixed.we2_fmt[1] = KqFmt.mx4
         t |> success(!moe_metal_ok(mixed), "one mx4-tagged down plane declines a q4_K model")
@@ -641,6 +660,11 @@ def test_metal_fmt_decline_names_site(t : T?) {
         t |> equal(moe_fmts_unserved(m), "layer 1's expert stack down plane is mx4")
         t |> equal(metal_fmt_decline_line("prefill", "{MetalPrefillDecline.graph}", m),
             "dasLLAMA metal prefill: declined graph - layer 1's expert stack down plane is mx4, a format the Metal kernels do not read there; the CPU serves the call")
+        m.we2_fmt[1] = KqFmt.nv4
+        t |> equal(moe_fmts_unserved(m), "", "an nv4 stack with no .scale has the routed block's kernels")
+        m.site_scale[site_scale_key(KqFmt.nv4, m.we2_offs[1])] = 0.01
+        t |> success(!moe_metal_ok(m), "the routed block declines an nv4 stack under a per-expert .scale: no Metal kernel reads the factor")
+        t |> equal(moe_fmts_unserved(m), "layer 1's expert stack down plane is nv4 under a per-tensor .scale")
         delete m
     }
 }
@@ -664,6 +688,11 @@ def test_metal_graph_decline_names_site(t : T?) {
         t |> equal(shexp_fmts_unserved(m), "layer 1's shared expert up plane is mx4")
         t |> equal(metal_fmt_decline_line("decode", "{MetalDecodeDecline.graph}", m),
             "dasLLAMA metal decode: declined graph - layer 1's shared expert up plane is mx4, a format the Metal kernels do not read there; the CPU serves the call")
+        m.wsh3_fmt[1] = KqFmt.nv4
+        t |> equal(shexp_fmts_unserved(m), "", "an nv4 shared-expert plane with no .scale has its one-row GEMV")
+        m.site_scale[site_scale_key(KqFmt.nv4, m.wshk3_offs[1])] = 0.01
+        t |> success(!moe_metal_ok(m), "the routed block declines an nv4 shared-expert plane under a .scale")
+        t |> equal(shexp_fmts_unserved(m), "layer 1's shared expert up plane is nv4 under a per-tensor .scale")
         delete m
     }
     t |> run("a deltanet plane's unserved format names its layer, site and member under graph") @(t : T?) {
@@ -1060,6 +1089,56 @@ def test_plan_room(t : T?) {
         let pinned = plan_room(8l * gib, true, os)
         t |> equal(8l * gib, pinned.usable, "a pinned cap fills itself and reads no room")
         t |> equal(0l, pinned.others, "a pinned cap counts nobody else")
+    }
+}
+
+[test]
+def test_heap_room(t : T?) {
+    t |> run("the plan's heaps: one device-local heap on a discrete card, every heap on an integrated device") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            let gib = 1_073_741_824l
+            let heaps <- array<HeapRow>(
+                HeapRow(size = 10l * gib, budget = 9l * gib, used = 1l * gib, device_local = false),
+                HeapRow(size = 21l * gib, budget = 20l * gib, used = 2l * gib, device_local = true),
+                HeapRow(size = 8l * gib, budget = 7l * gib, used = 0l, device_local = true))
+            let discrete = heap_room(false, true, heaps)
+            t |> equal(21l * gib, discrete.size, "a discrete card's room is its largest device-local heap")
+            t |> equal(20l * gib, discrete.budget, "at that heap's live budget")
+            t |> equal(2l * gib, discrete.used, "and its usage")
+            let joined = heap_room(true, true, heaps)
+            t |> equal(39l * gib, joined.size, "an integrated device's room is every heap - one DRAM")
+            t |> equal(36l * gib, joined.budget, "their budgets summed")
+            t |> equal(3l * gib, joined.used, "and their usage summed")
+            let sized <- array<HeapRow>(
+                HeapRow(size = 8l * gib, budget = 0l, used = 0l, device_local = true),
+                HeapRow(size = 16l * gib, budget = 0l, used = 0l, device_local = true))
+            t |> equal(16l * gib, heap_room(false, false, sized).size, "no budget extension: the largest device-local heap by size")
+            let hostOnly <- array<HeapRow>(HeapRow(size = 4l * gib, budget = 4l * gib, used = 0l, device_local = false))
+            t |> equal(0l, heap_room(false, true, hostOnly).size, "a discrete card with no device-local heap has no room")
+            let crowded <- array<HeapRow>(
+                HeapRow(size = 24l * gib, budget = 4l * gib, used = 20l * gib, device_local = true),
+                HeapRow(size = 16l * gib, budget = 12l * gib, used = 4l * gib, device_local = true))
+            t |> equal(16l * gib, heap_room(false, true, crowded).size, "with a budget the live budget ranks the heaps, not their size")
+        } else {
+            t |> skip("dasVulkan not present")
+        }
+    }
+    t |> run("the spill's memory type: host-visible and coherent on a heap that is not device-local, never the refusing heap's own host-visible type") @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            // the 760M's layout: heap 0 the host heap, heap 1 device-local; type 0 device-local, type 1 device-local AND
+            // host-visible (the refusing heap's), type 2 the host heap's coherent type, type 3 host-visible but not coherent
+            let heaps <- array<HeapRow>(HeapRow(device_local = false), HeapRow(device_local = true))
+            let types <- array<MemTypeRow>(
+                MemTypeRow(heap = 1, host_visible = false, host_coherent = false),
+                MemTypeRow(heap = 1, host_visible = true, host_coherent = true),
+                MemTypeRow(heap = 0, host_visible = true, host_coherent = true),
+                MemTypeRow(heap = 0, host_visible = true, host_coherent = false))
+            t |> equal(2, uma_spill_pick(0xFu, types, heaps), "the host heap's coherent type, past the device-local heap's own host-visible type")
+            t |> equal(-1, uma_spill_pick(0x3u, types, heaps), "a requirement that admits only the device-local heap's types spills nowhere")
+            t |> equal(-1, uma_spill_pick(0xBu, types, heaps), "a host-visible type that is not coherent is not a spill target")
+        } else {
+            t |> skip("dasVulkan not present")
+        }
     }
 }
 

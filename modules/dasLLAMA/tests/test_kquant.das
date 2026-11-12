@@ -1,4 +1,4 @@
-//! The K-quant and grid formats: plane dequants, dots, the grp repack, the bf16 panel, tiles and GEMVs against in-test references, and the model-gated load cells. Skips: an interpreted run and a missing stocked model (the model cells), no gen backend registered (batch groupn), a backend with no kq slots (the repacked-plane serve cell), and a format whose stamp is a bf16 tile (the 4-token tile cells).
+//! The K-quant and grid formats: plane dequants, dots, the grp repack, the bf16 panel, tiles and GEMVs against in-test references, and the model-gated load cells. Skips: an interpreted run and a missing stocked model (the model cells), no gen backend registered (batch groupn), a backend with no kq slots (the repacked-plane serve cell), a format whose stamp is a bf16 tile (the 4-token tile cells), and a build without dasLLVM (the affine members' row-major cells).
 options gen2
 options stack = 524288   // every dasLLAMA program root takes this budget (options stack does not unify up from libs)
 options persistent_heap   // the layout arm loads a multi-GB model; explicit delete below
@@ -10,6 +10,7 @@ require dasllama/dasllama_layout   // moe_gpu_gather_stack_kq - the device-plane
 require _model_tier
 require _format_census   // census_cell - the per-32 table carriers' sites
 require _kq_fixtures   // the synthetic superblocks and plane regions; dot_kq and the kernel stamps on the run-time format
+require _gguf_writer   // half_bits: the affine planes' scale and bias halves
 require dasllama/dasllama_gguf
 require dasllama/dasllama_common   // dequant_kq_plane_sb - the carrier-form dispatcher; mm_b_kq - the site-scale epilogue cell's matmul
 require dasllama/dasllama_core   // create_session - the session that matmul takes
@@ -605,6 +606,9 @@ def private p32_gather_gate(t : T?; f : auto(TT)) {
 def private p32_cells(t : T?; f : auto(TT)) {
     let kf = p32_fmt(f)
     let n = p32_n(f)
+    // the cells hold the portable slots' disk-order contract; an earlier model load pins the box's grp<mr> backend
+    let seat = kernel_backend_seat()
+    pin_kernel_backend("portable")
     t |> run("dot_{kf}q8_scalar matches the fp64 plane-dequant reference at n={int(n)}") @(t : T?) {
         p32_dot_gate(t, f)
     }
@@ -623,6 +627,7 @@ def private p32_cells(t : T?; f : auto(TT)) {
     t |> run("the dense routers over a {kf} plane (mm_f, mm_pre_f, mm_b_f) bit-match the scalar row dots") @(t : T?) {
         p32_dense_gate(t, f)
     }
+    restore_kernel_backend(seat)
 }
 
 //! the dense routers a {q51, iq4nl32}-tagged attention or FFN plane takes on the CPU, over a Model shell's planes at a
@@ -675,6 +680,182 @@ def private p32_dense_gate(t : T?; f : auto(TT)) {
     check(t, "mm_b_f over the {kf} plane against the scalar row dots", y3, want, BAR_EXACT, Shape(row_width = int(d)))
     delete s
     delete m
+}
+
+//! the code of element k of synthetic affine block `blk` at `bits` - a pattern no nibble pairing reproduces by accident
+def private mlx_code_pat(blk, k, bits : int) : int => (k * 7 + blk * 3 + (k >> 3) * 5) & ((1 << bits) - 1)
+
+//! group g's (scale, bias): exact in both F16 and BF16, scales of both signs (the quantizer signs them)
+def private mlx_scale_pat(g : int) : float => (g % 2 == 0 ? 1.0 : -1.0) * 0.0078125 * float(1 + g % 3)
+def private mlx_bias_pat(g : int) : float => -0.0625 * float(g % 5) + 0.03125
+
+//! the quant bytes of synthetic block `blk` packed in the triplet's order (`q40_order`: the Q4_0 k / k + 16 pairing instead)
+def private mlx_pack_block(blk, bits : int; q40_order : bool) : array<uint8> {
+    if (bits == 8) {
+        return <- [for (k in range(32)); uint8(mlx_code_pat(blk, k, 8))]
+    }
+    if (bits == 6) {   //! four codes a 3-byte triple, code k at bits 6k of the triple's little-endian 24 bits (`q40_order`: the triple's bytes reversed)
+        var out : array<uint8>
+        out |> reserve(24)
+        for (tq in range(8)) {
+            var v = 0
+            for (i in range(4)) {
+                v += mlx_code_pat(blk, tq * 4 + i, 6) << (6 * i)
+            }
+            for (j in range(3)) {
+                out |> push(uint8((v >> (8 * (q40_order ? 2 - j : j))) & 255))
+            }
+        }
+        return <- out
+    }
+    return <- [for (j in range(16)); uint8((q40_order ? mlx_code_pat(blk, j, 4) : mlx_code_pat(blk, 2 * j, 4))
+        | ((q40_order ? mlx_code_pat(blk, j + 16, 4) : mlx_code_pat(blk, 2 * j + 1, 4)) << 4))]
+}
+
+//! `rows` affine plane rows of n: block b of row r is synthetic block r * nb + b, its group's pair the pattern's
+def private mlx_fill_planes(var kq : array<uint8>; var ks : array<uint8>; rows, n : int64; kf : KqFmt; q40_order : bool) {
+    let nb = n / 32l
+    kq |> clear()
+    ks |> clear()
+    ks |> reserve(rows * nb * MLX_SB)
+    for (blk in range64(rows * nb)) {
+        var inscope pb <- mlx_pack_block(int(blk), kq_mlx_bits(kf), q40_order)
+        kq |> push_from(pb)
+        if (blk % 2l == 0l) {
+            let g = int(blk / 2l)
+            for (h in [half_bits(mlx_scale_pat(g), kq_mlx_bf16(kf)), half_bits(mlx_bias_pat(g), kq_mlx_bf16(kf))]) {
+                ks |> push(uint8(h & 0xFFu))
+                ks |> push(uint8(h >> 8u))
+            }
+        }
+    }
+}
+
+def private p32_fmt(_f : KqTag_mlx4) : KqFmt => KqFmt.mlx4
+def private p32_fmt(_f : KqTag_mlx8) : KqFmt => KqFmt.mlx8
+def private p32_fmt(_f : KqTag_mlx4b) : KqFmt => KqFmt.mlx4b
+def private p32_fmt(_f : KqTag_mlx8b) : KqFmt => KqFmt.mlx8b
+def private p32_fmt(_f : KqTag_mlx6b) : KqFmt => KqFmt.mlx6b
+def private p32_n(_f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) : int64 => 1408l   // 22 groups: % 64, NOT % 256
+def private p32_fill_planes(var kq : array<uint8>; var ks : array<uint8>; rows, n : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) {
+    mlx_fill_planes(kq, ks, rows, n, p32_fmt(f), false)
+}
+def private p32_dequant(kq : array<uint8>; ko : int64; ks : array<uint8>; so : int64; var w : array<float>; wo : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) => dequant_mlx_plane_block(kq, ko, ks, so, w, wo, f)
+def private p32_dot(wq : uint8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) : float => dot_mlxq8_scalar(wq, ws, xq, xs, n, f)
+def private p32_expand_grp_row(gq : uint8 const?; r, mr : int64; var qe : int8?; nb : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) => expand_mlx_grp_row(gq, r, mr, qe, nb, f)
+def private p32_grp_scales(gs : uint8 const?; r, mr : int64; var ss : uint8?; nb : int64; _f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) => gather_iq4nl32_grp_scales(gs, r, mr, ss, nb)
+def private p32_expand_row(wq : uint8 const?; var qe : int8?; nb : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) => expand_mlx_row(wq, qe, nb, f)
+def private p32_dot_e(qe : int8 const?; ws : uint8 const?; xq : int8 const?; xs : float const?; n : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) : float => dot_mlxe(qe, ws, xq, xs, n, f)
+//! the affine grp row: the row's codes off the interleave and its pairs gathered, through the expanded MAC (no gen-tier walk exists)
+def private p32_grp_row_dot(qg : uint8 const?; sg : uint8 const?; r, mr : int64; xq : int8 const?; xs : float const?; _xbs : int const?; n : int64; f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) : float {
+    var qe : array<int8>
+    qe |> resize(n)
+    var sc : array<uint8>
+    sc |> resize(n / 32l * MLX_SB)
+    unsafe {
+        expand_mlx_grp_row(qg, r, mr, addr(qe[0]), n / 32l, f)
+        gather_iq4nl32_grp_scales(sg, r, mr, addr(sc[0]), n / 32l)
+        return dot_mlxe(addr(qe[0]), addr(sc[0]), xq, xs, n, f)
+    }
+}
+
+//! every row-major perm of the member - the gemv over `d` rows of one token, the four-token tile - against the scalar row
+//! dots over the same disk-order planes (the device layout: no repack interleaves an affine plane); a generated perm folds
+//! in vector order, so the bar is relative to the rows' largest magnitude
+def private mlx_rm_gate(t : T?; f : auto(TT)) {
+    let n = p32_n(f)
+    let kf = p32_fmt(f)
+    let d = 12l
+    static_if (!typeinfo builtin_module_exists(llvm)) {
+        t |> skip("{kf}: no dasLLVM in this build - the row-major registry has no generated rows")
+        return
+    }
+    var regs <- kq_registries(f)
+    if (empty(regs.rm_gemv)) {
+        t |> failure("{kf}: the build carries dasLLVM and the row-major registry holds no rows")
+        delete regs
+        return
+    }
+    var inscope kq, ks : array<uint8>
+    p32_fill_planes(kq, ks, d, n, f)
+    var inscope xq : array<int8>
+    var inscope xs : array<float>
+    q51_fill_acts(xq, xs, 4l, n)
+    var inscope want <- p32_row_dots(kq, ks, xq, xs, n, 4l * d, $(i) => i % d, $(i) => i / d, f)
+    var inscope want0 <- copy_span(want, 0l, d)
+    let bar = Bar(kind = BarKind.rel_of_max, rel = 5.0e-5, abs_floor = 1.0e-4, poison = 1.0e-3, poison_of_max = true, poison_abs = 1.0e-2)
+    var emitted = 0
+    for (row, wit in regs.rm_gemv, regs.rm_witness) {
+        var inscope y <- nan_plane(int(d))
+        unsafe {
+            invoke(row._1, addr(y[0]), addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), null, n, 0l, d)
+        }
+        check(t, "{kf}q8_rm_gemv_gen {row._0} against the scalar row dots", y, want0, bar, Shape(row_width = int(d)))
+        emitted += invoke(wit._1) ? 1 : 0
+    }
+    for (row in regs.rm_tile4) {
+        var inscope y <- nan_plane(int(4l * d))
+        unsafe {
+            invoke(row._1, addr(y[0]), addr<uint8 const?>(kq[0]), addr<uint8 const?>(ks[0]), addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), null, n, d)
+        }
+        check(t, "{kf}q8_rm_tile4_gen {row._0} against the scalar row dots", y, want, bar, Shape(row_width = int(d)))
+    }
+    to_log(LOG_INFO, "{kf}: {length(regs.rm_gemv)} row-major rows, {emitted} of them generated on this box\n")
+    delete regs
+}
+
+//! the affine members' per-32 cells: the plane gates of `p32_cells` but the GPU gather (no GPU home stamps them)
+def private mlx_cells(t : T?; f : auto(TT)) {
+    let kf = p32_fmt(f)
+    t |> run("the {kf} planes dequant the hand-packed triplet order to scale x q + bias exactly; the Q4_0 pairing misses") @(t : T?) {
+        let n = 128l
+        var inscope kq, ks : array<uint8>
+        mlx_fill_planes(kq, ks, 1l, n, kf, false)
+        var inscope w <- nan_plane(int(n))
+        for (b in range64(n / 32l)) {
+            dequant_b32_plane_block(kf, kq, ks, b, w, b * 32l)
+        }
+        var inscope want <- formula_row(int(n)) $(k) => mlx_scale_pat(k / 64) * float(mlx_code_pat(k / 32, k % 32, kq_mlx_bits(kf))) + mlx_bias_pat(k / 64)
+        check(t, "{kf} plane dequant against the hand-packed values", w, want, BAR_EXACT, FLAT_SHAPE)
+        if (kq_mlx_bits(kf) != 8) {
+            var inscope kq4, ks4 : array<uint8>
+            mlx_fill_planes(kq4, ks4, 1l, n, kf, true)
+            var inscope w4 <- nan_plane(int(n))
+            for (b in range64(n / 32l)) {
+                dequant_b32_plane_block(kf, kq4, ks4, b, w4, b * 32l)
+            }
+            t |> success(mismatch_exact(w4, want) > 0, "control: a block packed in another order (4-bit: the Q4_0 k / k + 16 pairing; 6-bit: each triple's bytes reversed) must miss the triplet's order")
+        }
+        var inscope wrong <- formula_row(int(n)) $(k) => mlx_scale_pat(k / 32) * float(mlx_code_pat(k / 32, k % 32, kq_mlx_bits(kf))) + mlx_bias_pat(k / 32)
+        t |> success(mismatch_exact(w, wrong) > 0, "control: a pair a 32-block (not a 64-group) must miss the plane dequant")
+    }
+    t |> run("dot_mlxq8_scalar ({kf}) matches the fp64 plane-dequant reference") @(t : T?) {
+        p32_dot_gate(t, f)
+    }
+    t |> run("{kf} groupn bit-matches scalar row dots") @(t : T?) {
+        p32_groupn_gate(t, f)
+    }
+    t |> run("{kf} grp<mr> planes bit-match disk (repack + grp expand + gathered pairs + tails)") @(t : T?) {
+        p32_grp_gate(t, f)
+    }
+    t |> run("{kf} batch + batch-groupn bit-match scalar row dots") @(t : T?) {
+        p32_batch_gate(t, f)
+    }
+    t |> run("the dense routers over a {kf} plane (mm_f, mm_pre_f, mm_b_f) bit-match the scalar row dots") @(t : T?) {
+        p32_dense_gate(t, f)
+    }
+    t |> run("every {kf} row-major perm (gemv and four-token tile) matches the scalar row dots") @(t : T?) {
+        mlx_rm_gate(t, f)
+    }
+}
+
+[test]
+def test_mlx_affine_kernels(t : T?) {
+    mlx_cells(t, KqTag_mlx4())
+    mlx_cells(t, KqTag_mlx8())
+    mlx_cells(t, KqTag_mlx4b())
+    mlx_cells(t, KqTag_mlx8b())
+    mlx_cells(t, KqTag_mlx6b())
 }
 
 [test]
@@ -739,11 +920,7 @@ def test_kq_dots(t : T?) {
     }
 }
 
-// Portable multi-row GEMV gate: matmul_kq (the disk-order kq_gemv_kernel rail — what a
-// kq-tagged model runs when the backend has no kq stamps) must bit-match the per-row disk
-// dots. Guards the k*_rows_kernel PER-ROW plane strides, which the single-superblock dot
-// gate above never exercises (a k4 scale-row stride miss shipped when K4_SSB went 32 -> 20:
-// row 0 dotted clean, every later row read the wrong scale rows).
+//! matmul_kq at one token (the disk-order kq_gemm_kernel rail) bit-matches the per-row disk dots: it holds the per-row plane strides - a scale-row stride error reads every row past row 0 off the wrong scale rows - which the single-superblock dot gate never exercises
 def private kq_gemv_rows_gate(t : T?; fmt : int; n : int64 = 512l) {
     let d = 8l
     let nsb = n / 256l
@@ -771,6 +948,63 @@ def test_kq_gemv_rows(t : T?) {
         for (nn in fixed_array(512l, 1024l, 3072l)) {
             t |> run("portable {kf} GEMV rows bit-match per-row disk dots at n={int(nn)}") @(t : T?) {
                 kq_gemv_rows_gate(t, fmt, nn)
+            }
+        }
+    }
+}
+
+//! the disk-order batch GEMM (`matmul_kq_rows_at` off unrepacked planes) bit-matches the GEMV run a token at a time: a token's activation offsets and its output row are what this gate holds
+def private kq_gemm_disk_gate(t : T?; fmt : int; n : int64 = 512l) {
+    let d = 8l
+    let ntok = 3l
+    let nsb = n / 256l
+    let nh = n / Q8K_SUM_ELEMS
+    var inscope kq, ks : array<uint8>
+    synth_kq_region(fmt, kq, ks, d, n, 0x9E3779Bu, 0x85EBCA6Bu)
+    var inscope x <- build_q8k_acts(ntok, n, Wave(a = 1.1, fa = 0.31, b = 0.5, fb = 0.043))
+    var inscope y <- nan_plane(int(d * ntok))
+    unsafe {
+        matmul_kq_rows_at(fmt, false, addr(y[0]), addr(kq[0]), addr(ks[0]), addr(x.xq[0]), addr(x.xs[0]), addr(x.xbs[0]), n, d, ntok)
+    }
+    var inscope want <- nan_plane(int(d * ntok))
+    for (tk in range64(ntok)) {
+        var inscope row <- nan_plane(int(d))
+        unsafe {
+            matmul_kq_rows_at(fmt, false, addr(row[0]), addr(kq[0]), addr(ks[0]), addr(x.xq[tk * n]), addr(x.xs[tk * nsb]), addr(x.xbs[tk * nh]), n, d, 1l)
+        }
+        for (r in range64(d)) {
+            want[tk * d + r] = row[r]
+        }
+    }
+    let kf = kq_fmt_of_id(fmt, "kq_gemm_disk_gate")
+    check(t, "portable {kf} disk-order batch GEMM against the GEMV a token at a time", y, want, BAR_EXACT, FLAT_SHAPE)
+    // and against an fp64 dot over the plane dequant, a truth no kernel computes
+    var inscope w <- plane_dequant(kf, kq, ks, d, n)
+    var inscope ref <- [for (o in range64(ntok * d)); kq_disk_ref(w, x, o / d, o % d, n, nsb)]
+    check(t, "portable {kf} disk-order batch GEMM against the fp64 plane-dequant reference", y, ref, KQ_DISK_FP64_BAR, FLAT_SHAPE)
+}
+
+//! The kernel's sub-block dots are exact int32 sums, scaled and added in f32: at most n / 16 = 192 f32 terms at n = 3072, so its
+//! rounding stays within 192 * 2^-24 (1.1e-5) of the terms' magnitude sum - 1e-4 of the reference's largest output leaves the
+//! terms' sum up to nine times that output; the poisoned expectation moves a fifth of that largest output.
+let private KQ_DISK_FP64_BAR = Bar(kind = BarKind.rel_of_max, rel = 1e-4, poison = 0.2, poison_of_max = true)
+
+//! output `r` of token `tk`: the fp64 dot of the dequantized plane row against the token's Q8_K activation
+def private kq_disk_ref(w : array<float>; x : Q8kActs; tk, r, n, nsb : int64) : float {
+    var acc = 0.0lf
+    for (i in range64(n)) {
+        acc += double(w[r * n + i]) * double(x.xq[tk * n + i]) * double(x.xs[tk * nsb + i / KQ_SB_ELEMS])
+    }
+    return float(acc)
+}
+
+[test]
+def test_kq_gemm_disk_batch(t : T?) {
+    for (fmt in KQ_IDS) {
+        let kf = kq_fmt_of_id(fmt, "test_kq_gemm_disk_batch")
+        for (nn in fixed_array(512l, 1024l, 3072l)) {
+            t |> run("portable {kf} disk-order batch GEMM bit-matches the GEMV a token at a time at n={int(nn)}") @(t : T?) {
+                kq_gemm_disk_gate(t, fmt, nn)
             }
         }
     }
@@ -1242,6 +1476,36 @@ def private load_kq_native(t : T?; file : string; pin_portable, q40 : bool; blk 
     delete tr
 }
 
+//! `mm_b_kq` over disk-order planes - the portable batch kernel - bit for bit the per-position GEMV (`mm_at_kq_pre`):
+//! blk.0.attn_q's first 64 rows over four positions
+def private mm_b_kq_disk_cell(t : T?; tr : Model) {
+    let n = tr.config.dim
+    let d = 64l
+    let npos = 4l
+    let fmt = tr.wq_fmt[0]
+    let woff = tr.wq_offs[0]
+    var inscope x <- [for (k in range64(npos * n)); float((k * 37l) % 255l - 127l) * 0.01]
+    var s <- create_session(tr, mirror_kv_dtype())
+    forward_prefill_alloc(tr, s, npos, 0l)
+    var inscope y <- nan_plane(int(npos * d))
+    mm_b_kq(s, y, tr, fmt, woff, x, n, d, npos)
+    delete s
+    var inscope want <- nan_plane(int(npos * d))
+    var inscope xq : array<int8>
+    var inscope xs : array<float>
+    var inscope xbs : array<int>
+    xq |> resize(n)
+    xs |> resize(n / 256l)
+    xbs |> resize(n / 16l)
+    for (p in range64(npos)) {
+        unsafe {
+            quantize_q8_k_into_ptr(addr<float const?>(x[p * n]), n, addr(xq[0]), addr(xs[0]), addr(xbs[0]), 0l, 0l, 0l)
+        }
+        mm_at_kq_pre(want, tr, fmt, woff, xq, xs, xbs, n, d, p * d)
+    }
+    check(t, "{fmt} attn_q rows through mm_b_kq on disk-order planes against the per-position GEMV", y, want, BAR_EXACT, Shape(row_width = int(d)))
+}
+
 //! the per-tensor scale reaches the CPU matmul's epilogue: eight rows of blk.0.ffn_down through `mm_b_kq` against the file
 //! dequant's dot times the site scale, x on the int lattice so the Q8 activation step is exact
 def private check_nv4_site_scale_epilogue(t : T?; tr : Model; fdq : array<float>) {
@@ -1250,6 +1514,7 @@ def private check_nv4_site_scale_epilogue(t : T?; tr : Model; fdq : array<float>
     var y : array<float>
     y |> resize(8l)
     var s <- create_session(tr, mirror_kv_dtype())
+    forward_prefill_alloc(tr, s, 1l, 0l)
     mm_b_kq(s, y, tr, KqFmt.nv4, tr.w2_offs[0], x, cols, 8l, 1l)
     delete s
     let sc = site_scale(tr, KqFmt.nv4, tr.w2_offs[0])
@@ -1300,6 +1565,7 @@ def test_kq_load_layout(t : T?) {
             check(t, "k6 classifier plane against the file dequant", have, fdq6, BAR_EXACT, FLAT_SHAPE)
             delete fdq6
             delete have
+            mm_b_kq_disk_cell(t, tr)
         }
     }
     t |> run("nv4 load tags the NVFP4 planes, reads their per-tensor scales and places them at their cursor offsets (Qwen3.5-0.8B NVFP4)") @(t : T?) {
@@ -2069,30 +2335,40 @@ def test_kq_gpu_gather_grp(t : T?) {
 
 let private NV4_ROW_LENGTH_OFF = 1000000   //! `nv4_gather_row_misses` when the gathered scale row is not the twenty bytes a superblock
 
-//! the count of bytes and words off the nv4 device scale row the gather writes under site scale `site_scale_v`: the sixteen UE4M3 codes verbatim in sub-block order, then `site_scale_v`'s f32 bits in the fifth word
-def private nv4_gather_row_misses(site_scale_v : float) : int {
+//! the count of bytes and words off the nv4 device scale row the gather writes under a slice's site scale: the sixteen UE4M3 codes verbatim in sub-block order, then that scale's f32 bits in the fifth word
+//! a two-expert stack of two row groups each gathered as two slices, the first expert under `scale0`, the second under `scale1`;
+//! `repacked` gathers off the grp planes (an expert's rows are whole groups, as a model's are)
+def private nv4_gather_row_misses(scale0, scale1 : float; repacked : bool = false) : int {
     let n = 512l
-    let d = 4l
     let nv4_id = kq_schema_id(KqFmt.nv4)
+    let mr = kq_layout_of(nv4_id)
+    let slice = 2l * mr
+    let rows = 2l * slice
     var inscope kq, ks : array<uint8>
-    synth_kq_region(nv4_id, kq, ks, d, n, 0xC0FFEEu, 0x9E3779Bu)
+    synth_kq_region(nv4_id, kq, ks, rows, n, 0xC0FFEEu, 0x9E3779Bu)
     var m = Model()
     m.kq[int(KqFmt.nv4)].q := kq
     m.kq[int(KqFmt.nv4)].s := ks
-    m.site_scale[site_scale_key(KqFmt.nv4, 0l)] = site_scale_v
+    if (repacked) {
+        unsafe {
+            repack_kq_grp(KqFmt.nv4, addr(m.kq[int(KqFmt.nv4)].q[0]), addr(m.kq[int(KqFmt.nv4)].s[0]), n, rows, mr)
+        }
+    }
+    m.site_scale[site_scale_key(KqFmt.nv4, 0l)] = scale0
+    m.site_scale[site_scale_key(KqFmt.nv4, slice * n)] = scale1
     var inscope wq, ws : array<uint8>
-    moe_gpu_gather_stack_kq(m, KqFmt.nv4, 0l, n, d, d, false, kq_layout_of(nv4_id), wq, ws)
-    if (long_length(ws) != d * (n / 256l) * 20l) {
+    moe_gpu_gather_stack_kq(m, KqFmt.nv4, 0l, n, rows, slice, repacked, mr, wq, ws)
+    if (long_length(ws) != rows * (n / 256l) * 20l) {
         delete m
         return NV4_ROW_LENGTH_OFF
     }
     var miss = 0
-    for (sb in range64(d * n / 256l)) {
+    for (sb in range64(rows * n / 256l)) {
         for (si in range64(16l)) {
             miss += ws[sb * 20l + si] != ks[sb * 16l + si] ? 1 : 0
         }
         let w = uint(ws[sb * 20l + 16l]) | (uint(ws[sb * 20l + 17l]) << 8u) | (uint(ws[sb * 20l + 18l]) << 16u) | (uint(ws[sb * 20l + 19l]) << 24u)
-        miss += w != float_bits_to_uint(site_scale_v) ? 1 : 0
+        miss += w != float_bits_to_uint(sb < slice * (n / 256l) ? scale0 : scale1) ? 1 : 0
     }
     delete m
     return miss
@@ -2100,9 +2376,63 @@ def private nv4_gather_row_misses(site_scale_v : float) : int {
 
 [test]
 def test_kq_gpu_gather_nv4_row(t : T?) {
-    t |> run("moe_gpu_gather_stack_kq nv4: the device scale row is the UE4M3 codes, then the per-tensor scale word") @(t : T?) {
-        t |> equal(nv4_gather_row_misses(1.0299681e-4), 0, "every row carries its codes verbatim and the 0.8B's scale word")
-        t |> equal(nv4_gather_row_misses(1.0), 0, "a plane with no `.scale` carries 1.0")
+    t |> run("moe_gpu_gather_stack_kq nv4: the device scale row is the UE4M3 codes, then the slice's scale word") @(t : T?) {
+        t |> equal(nv4_gather_row_misses(1.0299681e-4, 1.0299681e-4), 0, "every row carries its codes verbatim and the 0.8B's scale word")
+        t |> equal(nv4_gather_row_misses(1.0, 1.0), 0, "a plane with no `.scale` carries 1.0")
+        t |> equal(nv4_gather_row_misses(1.0299681e-4, 7.5e-3), 0, "a stack whose experts carry their own scales lands each expert's word on its slice")
+        t |> equal(nv4_gather_row_misses(1.0299681e-4, 7.5e-3, true), 0, "the grp-plane gather lands the same codes and words")
+    }
+}
+
+//! every UE4M3 code through the live nv4 row-major gemv: row r's first strip carries code r under all-6.0 nibbles (the doubled
+//! lattice's 12), its other strips the zero code, x the all-127 row (a Q8_K scale of 1.0) - so y[r] is ue4m3_half_f32(r) x 12 x
+//! 16 x 127 exactly; the count of rows off that word
+def private nv4_ue4m3_code_misses() : int {
+    let n = 256l
+    let rows = 128l
+    let ssb = kq_dev_ssb(KqFmt.nv4)
+    var dq, ds : array<uint8>
+    dq |> resize(rows * NV4_QSB)
+    for (b in dq) {
+        b = uint8(0x77)
+    }
+    ds |> resize(rows * ssb)
+    let one = float_bits_to_uint(1.0)
+    for (r in range64(rows)) {
+        ds[r * ssb] = uint8(r)
+        for (i in range64(4l)) {
+            ds[r * ssb + NV4_SSB + i] = uint8((one >> uint(8l * i)) & 0xFFu)
+        }
+    }
+    var x : array<float>
+    x |> resize(n)
+    for (v in x) {
+        v = 127.0
+    }
+    var xq : array<int8>
+    var xs : array<float>
+    var xbs : array<int>
+    xq |> resize(n)
+    xs |> resize(1)
+    xbs |> resize(n / 16l)
+    quantize_q8_k_into(x, n, xq, xs, xbs, 0l, 0l, 0l)
+    var y : array<float>
+    y |> resize(rows)
+    unsafe {
+        nv4q8_rm_gemv_gen(addr(y[0]), addr<uint8 const?>(dq[0]), addr<uint8 const?>(ds[0]), addr<int8 const?>(xq[0]), addr<float const?>(xs[0]), addr<int const?>(xbs[0]), n, 0l, rows)
+    }
+    var miss = 0
+    for (r in range64(rows)) {
+        let want = ue4m3_half_f32(uint(r)) * (12.0 * 16.0 * 127.0)
+        miss += float_bits_to_uint(y[r]) != float_bits_to_uint(want) ? 1 : 0
+    }
+    return miss
+}
+
+[test]
+def test_nv4_rm_gemv_ue4m3_codes(t : T?) {
+    t |> run("nv4q8_rm_gemv_gen: every UE4M3 scale code decodes to ue4m3_half_f32's word, the subnormals and the nan code among them") @(t : T?) {
+        t |> equal(nv4_ue4m3_code_misses(), 0, "128 codes, every row's word exact")
     }
 }
 

@@ -55,6 +55,7 @@ enum MetalTowerDecline {
     none                // supported — the tower encode runs on the GPU
     knob                // DASLLAMA_METAL_TOWER=0 — the A/B rail
     quant_mode          // a q8-loaded tower: the f32/bf16 lane only (the q8 tower lane is its own slice)
+    flavor              // the model is not the Metal-flavored image: each backend serves its own (`#tower-dev-block`)
     shape               // a dim violating the GEMM grids (m%32 / ndim%64 / kdim%32) or a misaligned plane offset
     device              // metal init failed (no device / PSO build failure)
     gpu_error           // dispatch failed at execution time
@@ -67,14 +68,15 @@ enum MetalTowerDecline {
 enum MetalWdecDecline {
     none                // supported — the decoder-side work runs on the GPU
     knob                // DASLLAMA_METAL_WDEC=0 — the A/B rail (policy: never panics)
-    small               // the decode STEP only: n_text_state under the serving floor — the
-                        // per-dispatch latency beats small decoders (policy; cross-KV serves)
+    small               // the decode STEP only: the image's step baked onto the CPU (a narrow decoder under
+                        // DASLLAMA_METAL_WDEC_SMALL_CPU; policy - cross-KV serves)
     step_knob           // the decode STEP only: DASLLAMA_METAL_WDEC_STEP=0 (policy; cross-KV
                         // serves — the note is what separates "off by config" from "broken")
     quant_mode          // an f32-loaded decoder: the q8 lane only (f32 is the CPU oracle rail)
     shape               // a dim violating the GEMM grids or a misaligned plane offset
     device              // metal init failed (no device / PSO build failure)
     gpu_error           // dispatch failed at execution time
+    flavor              // the model is not the Metal-flavored image: each backend serves its own (policy)
 }
 
 // why a prefill declined to the CPU path — the FIRST failing gate clause (the decode enum's
@@ -182,6 +184,15 @@ def kq_fmt_gpu_supported(f : KqFmt) : bool =>
         || f == KqFmt.iq4nl || f == KqFmt.q40 || f == KqFmt.nv4 || f == KqFmt.k2 || f == KqFmt.iq2s || f == KqFmt.iq2xs || f == KqFmt.iq2xxs || f == KqFmt.iq3s4
         || kq_dense_b32(f))
 
+//! the first mixer or n-gram projection plane no Metal form reads, named by site and member; "" where every one has its form: a
+//! q8 plane the mixers' own fused forms, any other the staged chain's dense sites - the tag's one-row GEMV over the plane's K, and
+//! at the window its dense tile over whole 64-row tiles
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-metal-forms")]
+def hc_planes_metal_unserved(t : Model) : string {
+    return "" if (!t.config.hyper_conn)
+    return hc_planes_unserved_by(t) $(f : KqFmt; kdim, rows : int64) => f == KqFmt.q8 || (kq_fmt_one_row_gemv(f, kdim) && rows % 64l == 0l)
+}
+
 //! the formats the K-quant token-table gather has a stamp for: every
 //! served plane format but q8
 def emb_kq_gather_fmt(f : KqFmt) : bool => f != KqFmt.q8 && kq_fmt_gpu_supported(f)
@@ -248,8 +259,14 @@ def private dense_fmts_unserved(t : Model; a : array<KqFmt>; offs : array<int64>
 //! the words for layer `l`'s plane of one site when its weights ride a per-tensor `.scale` (`Model.site_scale`, keyed by format
 //! and plane offset) - the Metal kernels read a plane's own bytes and apply no epilogue factor; "" otherwise
 def private plane_scale_unserved(t : Model; f : KqFmt; offs : array<int64>; l : int; words : string) : string {
-    return "" if (empty(t.site_scale) || l >= length(offs))
-    return "layer {l}'s {words} plane is {f} under a per-tensor .scale" if (key_exists(t.site_scale, site_scale_key(f, offs[l])))
+    return "" if (l >= length(offs))
+    return scale_unserved_at(t, f, offs[l], l, words)
+}
+
+//! the same words for layer `l`'s plane at `off` - a routed stack's first expert, a shared-expert plane
+def private scale_unserved_at(t : Model; f : KqFmt; off : int64; l : int; words : string) : string {
+    return "" if (empty(t.site_scale))
+    return "layer {l}'s {words} plane is {f} under a per-tensor .scale" if (key_exists(t.site_scale, site_scale_key(f, off)))
     return ""
 }
 
@@ -375,6 +392,9 @@ def moe_site_ok(fmt : KqFmt; off, ege : int64) : bool {
     if (fmt == KqFmt.iq4nl32 || fmt == KqFmt.q4032 || fmt == KqFmt.q5032) {   // per-32 planes: off % 256 keeps the 16B (20B on q5032) / 2B binds 16B-aligned
         return off >= 0l && (off % 256l) == 0l && (ege % 32l) == 0l
     }
+    if (kq_mlx_affine(fmt) && fmt != KqFmt.mlx6b) {   // the affine members: off % 256 keeps the 16B / 32B quant and the 2B scale binds 16B-aligned, an expert whole 64-groups
+        return off >= 0l && (off % 256l) == 0l && (ege % 64l) == 0l
+    }
     return false
 }
 
@@ -383,7 +403,7 @@ def moe_site_ok(fmt : KqFmt; off, ege : int64) : bool {
 def moe_fmt_metal_served(f : KqFmt) : bool {
     return (f == KqFmt.q8 || f == KqFmt.q51 || f == KqFmt.iq4nl32 || f == KqFmt.q4032 || f == KqFmt.q5032 || f == KqFmt.k4 || f == KqFmt.k5 || f == KqFmt.k6 || f == KqFmt.k3 || f == KqFmt.q40
         || f == KqFmt.nv4 || f == KqFmt.iq4xs || f == KqFmt.iq3s || f == KqFmt.iq3xxs || f == KqFmt.iq2s || f == KqFmt.iq2xs || f == KqFmt.iq2xxs
-        || f == KqFmt.k2 || f == KqFmt.iq4nl || f == KqFmt.iq3s4)
+        || f == KqFmt.k2 || f == KqFmt.iq4nl || f == KqFmt.iq3s4 || (kq_mlx_affine(f) && f != KqFmt.mlx6b))
 }
 
 //! layer `l`'s first routed stack (gate `f1`, up `f3`, down `f2`) whose format the Metal routed block has no kernel for, named by
@@ -400,10 +420,22 @@ def private moe_layer_fmt_unserved(l : int64; f1, f3, f2 : KqFmt) : string {
 def moe_fmts_unserved(t : Model) : string {
     return "" if (!t.config.moe || t.experts_mx4)
     for (l in range64(t.config.n_layers + t.config.n_layer_nextn)) {
-        let why = moe_layer_fmt_unserved(l, fmt_at(t.we1_fmt, l), fmt_at(t.we3_fmt, l), fmt_at(t.we2_fmt, l))
+        let why = moe_layer_unserved(t, l)
         return why if (!empty(why))
     }
     return ""
+}
+
+//! layer `l`'s routed stacks: the first whose format the routed block has no kernel for, or whose weights ride a per-expert
+//! `.scale` no Metal kernel folds, named by site and `KqFmt` member; "" when all three serve
+def private moe_layer_unserved(t : Model; l : int64) : string {
+    let f1 = fmt_at(t.we1_fmt, l)
+    let f3 = fmt_at(t.we3_fmt, l)
+    let f2 = fmt_at(t.we2_fmt, l)
+    var why = moe_layer_fmt_unserved(l, f1, f3, f2)
+    why = empty(why) ? plane_scale_unserved(t, f1, t.we1_offs, int(l), kq_site_words("ffn_gate_exps")) : why
+    why = empty(why) ? plane_scale_unserved(t, f3, t.we3_offs, int(l), kq_site_words("ffn_up_exps")) : why
+    return empty(why) ? plane_scale_unserved(t, f2, t.we2_offs, int(l), kq_site_words("ffn_down_exps")) : why
 }
 
 //! the first layer's sigmoid-gated shared expert plane this home has no one-row GEMV for, named by layer, site and `KqFmt` member;
@@ -412,9 +444,15 @@ def shexp_fmts_unserved(t : Model) : string {
     let c = t.config
     return "" if (!c.moe || c.n_ff_shexp <= 0l || c.moe_dense_shexp)
     for (l in range64(c.n_layers + c.n_layer_nextn)) {
-        var why = one_row_unserved(l, kq_site_words("ffn_gate_shexp"), shexp_plane(t, l, 1).f, c.dim)
-        why = empty(why) ? one_row_unserved(l, kq_site_words("ffn_up_shexp"), shexp_plane(t, l, 3).f, c.dim) : why
-        why = empty(why) ? one_row_unserved(l, kq_site_words("ffn_down_shexp"), shexp_plane(t, l, 2).f, c.n_ff_shexp) : why
+        let g = shexp_plane(t, l, 1)
+        let u = shexp_plane(t, l, 3)
+        let d = shexp_plane(t, l, 2)
+        var why = one_row_unserved(l, kq_site_words("ffn_gate_shexp"), g.f, c.dim)
+        why = empty(why) ? one_row_unserved(l, kq_site_words("ffn_up_shexp"), u.f, c.dim) : why
+        why = empty(why) ? one_row_unserved(l, kq_site_words("ffn_down_shexp"), d.f, c.n_ff_shexp) : why
+        why = empty(why) ? scale_unserved_at(t, g.f, g.off, int(l), kq_site_words("ffn_gate_shexp")) : why
+        why = empty(why) ? scale_unserved_at(t, u.f, u.off, int(l), kq_site_words("ffn_up_shexp")) : why
+        why = empty(why) ? scale_unserved_at(t, d.f, d.off, int(l), kq_site_words("ffn_down_shexp")) : why
         return why if (!empty(why))
     }
     return ""
@@ -428,7 +466,8 @@ def metal_fmt_decline_words(kind, why : string; t : Model) : string {
     if (why == "kquant_native") {
         site = kq_load_gpu_unserved(t)
     } elif (why == "graph") {
-        site = moe_fmts_unserved(t)
+        site = hc_planes_metal_unserved(t)
+        site = empty(site) ? moe_fmts_unserved(t) : site
         site = empty(site) ? shexp_fmts_unserved(t) : site
         site = empty(site) ? dn_fmts_unserved(t) : site
         site = empty(site) && kind == "prefill" ? dn_ba_window_fmts_unserved(t) : site
@@ -528,7 +567,7 @@ def moe_metal_ok(t : Model) : bool {   // nolint:STYLE038 — flat per-shape ref
         let f1 = fmt_at(t.we1_fmt, l)
         let f2 = fmt_at(t.we2_fmt, l)
         let f3 = fmt_at(t.we3_fmt, l)
-        return false if (!empty(moe_layer_fmt_unserved(l, f1, f3, f2)))
+        return false if (!empty(moe_layer_unserved(t, l)))
         // per-site alignment + reduction dims: superblock kq kernels iterate whole 256-rows,
         // the per-32 formats whole 32-blocks (+ the mul_mm's 64-col output tiles)
         let sb1 = kq_sb(f1)
@@ -600,7 +639,7 @@ def decode_shape_decline(t : Model; needs_ok : MetalNeed; allow_moe : bool = fal
     }
     // non-std graphs decline; MoE (Wave C) + deltanet hybrid (Wave D) serve when their kernels cover it;
     // the hyper-connection residual (qwen4exp) has the single row's form alone (allow_hc)
-    if ((t.config.hyper_conn && !allow_hc) ||
+    if ((t.config.hyper_conn && (!allow_hc || !empty(hc_planes_metal_unserved(t)))) ||
             (!t.blocks.attn_is_std && !(t.config.hybrid_deltanet && dn_metal_ok(t))) ||
             (!t.blocks.ffn_is_dense && !(allow_moe && moe_metal_ok(t)))) {
         return MetalDecodeDecline.graph

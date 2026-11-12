@@ -12,6 +12,7 @@ require dasllama/dasllama_par        // maybe_parallel_for (+ its emitted dispat
 require dasllama/dasllama_math       // get_dispatch_lanes — the requant wrappers shape their fan-out
 require dasllama/dasllama_math_default   // dequant_kq_row_grp - the repacked plane's group gather behind kq_plane_row_f32
 require dasllama/dasllama_kqformat public   // KqFmt + the plane stride truth (K4_QSB et al.) — re-exported down the gguf chain
+require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the interleaved Q8_0 block walk
 require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - the nv4 sub-block scale's one decode, shared with the kernel homes
 require dasllama/dasllama_tune       // [tuned]: the f16 row converts carry per-box loop hints
 require daslib/array_boost  // nolint:STYLE030 — temp_array is a [template] the rule misses
@@ -35,9 +36,6 @@ def rd_f32(b : array<uint8> | #; o : int64) : float => unsafe(reinterpret<float>
 //! the little-endian u64 at byte `o` of `b`
 def rd_u64(b : array<uint8> | #; o : int64) : uint64 => uint64(rd_u32(b, o)) | (uint64(rd_u32(b, o + 4l)) << 32ul)
 
-let GGML_BIN_Q8_BLOCK_ELEMS = 32l   //!< a Q8_0 block of a ggml bin: an f16 scale, then this many quants
-let GGML_BIN_Q8_BLOCK_BYTES = 34l
-
 //! `n` elements of a ggml bin tensor at byte `off` into `dst[dst_off..)` as f32: byte-wise, the bin stores its data
 //! unaligned; a Q8_0 element is its block's scale times its quant
 def ggml_bin_read_f32(b : array<uint8> | #; ttype : int; off, n : int64; var dst : array<float>; dst_off : int64) {
@@ -50,14 +48,49 @@ def ggml_bin_read_f32(b : array<uint8> | #; ttype : int; off, n : int64; var dst
             dst[dst_off + i] = f16_to_f32(rd_u16(b, off + i * 2l))
         }
     } else {
-        for (blk in range64(n / GGML_BIN_Q8_BLOCK_ELEMS)) {
-            let at = off + blk * GGML_BIN_Q8_BLOCK_BYTES
-            let scale = f16_to_f32(rd_u16(b, at))
-            for (i in range64(GGML_BIN_Q8_BLOCK_ELEMS)) {
-                dst[dst_off + blk * GGML_BIN_Q8_BLOCK_ELEMS + i] = scale * float(int8(b[at + 2l + i]))
+        let nb = n / Q8_BLOCK_ELEMS
+        return if (nb == 0l)
+        if (off < 0l || off + nb * Q8_BLOCK_BYTES > long_length(b) || dst_off < 0l || dst_off + nb * Q8_BLOCK_ELEMS > long_length(dst)) {
+            panic("ggml_bin_read_f32: {nb} Q8_0 blocks at byte {off} of {long_length(b)}, into {dst_off} of {long_length(dst)}")
+        }
+        dequant_q8_blocks(unsafe(addr<uint8 const?>(b[off])), nb, unsafe(addr(dst[dst_off])))
+    }
+}
+
+//! `nb` interleaved Q8_0 blocks at `bp` (an f16 scale, then the int8 quants) into `dst[0 ..nb * Q8_BLOCK_ELEMS)`: an element is
+//! its quant times its block's scale
+def dequant_q8_blocks(bp : uint8 const?; nb : int64; var dst : float?) {
+    unsafe {
+        for (b in range64(nb)) {
+            let bo = b * Q8_BLOCK_BYTES
+            let sc = f16_to_f32(uint(bp[bo]) | (uint(bp[bo + 1l]) << 8u))
+            let qp = reinterpret<int8 const?>(bp + bo + 2l)
+            let base = b * Q8_BLOCK_ELEMS
+            for (k in range64(Q8_BLOCK_ELEMS)) {
+                dst[base + k] = float(qp[k]) * sc
             }
         }
     }
+}
+
+//! the dot of `nb` interleaved Q8_0 blocks at `bp` with the floats at `xp`: per block the quant-times-x sum, then times its
+//! scale
+def dot_q8_blocks(bp : uint8 const?; nb : int64; xp : float const?) : float {
+    var acc = 0.0
+    unsafe {
+        for (b in range64(nb)) {
+            let bo = b * Q8_BLOCK_BYTES
+            let sc = f16_to_f32(uint(bp[bo]) | (uint(bp[bo + 1l]) << 8u))
+            let qp = reinterpret<int8 const?>(bp + bo + 2l)
+            let xo = b * Q8_BLOCK_ELEMS
+            var sub = 0.0
+            for (k in range64(Q8_BLOCK_ELEMS)) {
+                sub += float(qp[k]) * xp[xo + k]
+            }
+            acc += sub * sc
+        }
+    }
+    return acc
 }
 
 
@@ -1214,6 +1247,27 @@ def dequant_q5032_plane_block(kq : array<uint8> | #; kqo : int64; ks : array<uin
     dequant_b5_plane_block(kq, kqo, ks, kso, dst, doff, KqTag_q5032())
 }
 
+//! the affine planes ride `gguf_transcode_mlx`: their disk form is three tensors, never one block stream
+def kq_transcode_p(_src : uint8 const?; var _kq : uint8?; var _ks : uint8?; _f : KqTag_mlx4 | KqTag_mlx8 | KqTag_mlx4b | KqTag_mlx8b | KqTag_mlx6b) {
+    panic("an affine plane transcodes off its code, scale and bias tensors (gguf_transcode_mlx), not one block stream")
+}
+
+//! the (scale, bias) pair of the block whose scale-plane bytes start at `ks[kso]` (its group's pair: the even block's offset)
+def mlx_pair(ks : array<uint8> | #; kso : int64; f : auto(TT)) : float2 {
+    let po = kso & ~(MLX_PAIR_BYTES - 1l)
+    return float2(mlx_half(ks[po], ks[po + 1l], f), mlx_half(ks[po + 2l], ks[po + 3l], f))
+}
+
+//! Reference dequant of one affine-plane 32-block: w = scale * q + bias, q unsigned, the group's pair shared by its two blocks
+def dequant_mlx_plane_block(kq : array<uint8> | #; kqo : int64; ks : array<uint8> | #; kso : int64; var dst : array<float> | #; doff : int64;
+                            f : auto(TT)) {
+    let sb = mlx_pair(ks, kso, f)
+    let qp = unsafe(addr<uint8 const?>(kq[kqo]))
+    for (k in range64(KQ_B32_ELEMS)) {
+        dst[doff + k] = sb.x * float(mlx_code(qp, k, f)) + sb.y
+    }
+}
+
 //! Reference dequant of one q4032-plane 32-block: w = d * (q - 8), `dequantize_row_q4_0`'s order - the codebook block under
 //! the linear table.
 def dequant_q4032_plane_block(kq : array<uint8> | #; kqo : int64; ks : array<uint8> | #; kso : int64; var dst : array<float> | #; doff : int64) {
@@ -1260,6 +1314,13 @@ def private dequant_b5_plane_block(kq : array<uint8> | #; kqo : int64; ks : arra
     }
 }
 
+//! one affine block of format `f` dequantized through its member's tag
+def private dequant_mlx_block_of(f : KqFmt; kq : array<uint8> | #; qo : int64; ks : array<uint8> | #; so : int64; var dst : array<float> | #; doff : int64) {   // nolint:STYLE037 - the stamp's ladder, one arm per KqFmt member
+    kq_fmt_stamp(f) $(F) {
+        dequant_mlx_plane_block(kq, qo, ks, so, dst, doff, F)
+    }
+}
+
 //! block `bi` of a per-32 plane pair dequantized into dst[doff..]:
 //! the format's verbatim block form
 def dequant_b32_plane_block(f : KqFmt; kq : array<uint8> | #; ks : array<uint8> | #; bi : int64;
@@ -1274,6 +1335,8 @@ def dequant_b32_plane_block(f : KqFmt; kq : array<uint8> | #; ks : array<uint8> 
         dequant_q4032_plane_block(kq, qo, ks, so, dst, doff)
     } elif (f == KqFmt.q5032) {
         dequant_q5032_plane_block(kq, qo, ks, so, dst, doff)
+    } elif (kq_mlx_affine(f)) {
+        dequant_mlx_block_of(f, kq, qo, ks, so, dst, doff)
     } else {
         panic("dequant_b32_plane_block: '{f}' has no per-32 plane pair")
     }
@@ -1285,6 +1348,9 @@ def dequant_b32_plane_block(f : KqFmt; kq : array<uint8> | #; ks : array<uint8> 
 def private b32_plane_row_f32(f : KqFmt; kq, ks : array<uint8>; nin, nout, mr, r : int64;
                               var dst : array<float>; doff : int64; blk0 : int64) {
     let nb = nin / KQ_B32_ELEMS
+    if (kq_mlx_affine(f) && mr > 1l) {
+        panic("b32_plane_row_f32: the {f} planes sit in disk order - no grp<{mr}> interleave carries their shared group pairs")
+    }
     if (mr <= 1l || r >= (nout / mr) * mr) {
         for (bi in range64(nb)) {
             dequant_b32_plane_block(f, kq, ks, blk0 + r * nb + bi, dst, doff + bi * KQ_B32_ELEMS)

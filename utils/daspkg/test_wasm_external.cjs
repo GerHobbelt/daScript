@@ -23,7 +23,7 @@ const temporary = fs.mkdtempSync(
 const input = path.join(temporary, "source"),
   output = path.join(temporary, "out");
 fs.mkdirSync(input);
-function manifest(source) {
+function manifest(source, extra = "") {
   fs.writeFileSync(
     path.join(input, ".das_package"),
     `options gen2
@@ -33,8 +33,9 @@ def package() { package_name("external_fixture") }
 [export]
 def release() {
     release_main("main.das")
+    release_web_shell("shell.html")
     release_include_from("${source}", "nested/readme.txt")
-}
+${extra}}
 `,
   );
 }
@@ -75,6 +76,11 @@ try {
     path.join(input, "main.das"),
     'options gen2\n[export]\ndef main() { print("external fixture\\n") }\n',
   );
+  const slot = "/* @fixture-slot */ 0";
+  fs.writeFileSync(
+    path.join(input, "shell.html"),
+    `<!doctype html><html><body><script>var FIXTURE = ${slot};</script>{{{ SCRIPT }}}</body></html>\n`,
+  );
   manifest("README.md");
   const success = build("success");
   assert.equal(success.status, 0, `release failed; see ${logs}`);
@@ -85,6 +91,22 @@ try {
     fs.readFileSync(path.join(sdk, "README.md")),
   );
   assert.ok(fs.existsSync(path.join(bundle, "external_fixture.wasm")));
+  const loader = path.join(bundle, "external_fixture.js");
+  const linked = fs.readFileSync(loader, "utf8");
+  assert.match(linked, /"?maximum"?:\s*16384\b/, "default maximum is 1GB");
+  assert.doesNotMatch(linked, /\bassert\(/, "default link is -O2");
+  const page = fs.readFileSync(path.join(bundle, "external_fixture.html"), "utf8");
+  assert.ok(page.includes(slot), "the shell's comment slots survive the -O2 link");
+
+  manifest(
+    "README.md",
+    '    release_emcc_arg("-O0")\n    release_emcc_arg("-sMAXIMUM_MEMORY=2GB")\n',
+  );
+  const overridden = build("override");
+  assert.equal(overridden.status, 0, `release failed; see ${logs}`);
+  const relinked = fs.readFileSync(loader, "utf8");
+  assert.match(relinked, /"?maximum"?:\s*32768\b/, "app raises the maximum");
+  assert.match(relinked, /\bassert\(/, "app lowers the -O level");
 
   manifest("missing-external-fixture-source.txt");
   const missing = build("missing-source");
@@ -107,7 +129,9 @@ try {
     !fs.existsSync(copied),
     "external staging runs only after a successful build",
   );
-  console.log("PASS: WASM external staging and build/copy failure propagation");
+  console.log(
+    "PASS: WASM link defaults and app overrides, external staging, build/copy failure propagation",
+  );
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }

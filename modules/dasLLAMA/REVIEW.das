@@ -109,7 +109,10 @@ var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
     "rnnt_dev_land_tokens", "rnnt_dev_layer_args", "rnnt_dev_layout", "rnnt_dev_round_budget",   //! the host half of the device transducer decode the Metal and Vulkan seats call
     "rnnt_dev_rounds", "rnnt_dev_shape_ok", "rnnt_dev_slab", "rnnt_dev_state_words",   //! the host half of the device transducer decode the Metal and Vulkan seats call
     "set_rnnt_dev_fault", "set_rnnt_dev_round_budget",    //! probe seams a fixture sets to force a device fault, a round budget or a lane split
-    "set_rnnt_trace"   //! the CPU transducer decode's per-frame trace an engine developer flips while bringing a family up
+    "set_rnnt_trace",   //! the CPU transducer decode's per-frame trace an engine developer flips while bringing a family up
+    "gigaam_gemm_stride", "gigaam_lane_tag", "gigaam_kq_members",   //! the kq lane's seat geometry, image tag and members - the next line's reasons
+    "gigaam_fc_record_seats", "gigaam_kq_members_of",   //! the kq lane's seat geometry a test pins, the lane's image tag the bake tool names, the lane's members the load log and the tests read, the record seats the device chains read
+    "register_gigaam_flavor", "gigaam_dev_flavor", "gigaam_rnnt_dev_bake", "rnnt_gpu_projects", "rnnt_dev_bake", "gigaam_gpu_lane_planes"   //! the GPU flavor a driver registers, the load's and the tests' pick of it, the transducer halves a driver's bake places in its device block (`#tower-dev-block`), the lane's planes a driver's serves predicate asks
 }
 
 [arch(at = "ARCHITECTURE_TTS.md#text-to-speech")]
@@ -123,11 +126,11 @@ def private check_floor_of(path : string; var seen : table<string>; tut_texts, r
         seen |> insert(name)
         if (!word_in_any(tut_texts, name)) {
             gate_finding(path, line_no,
-                "facade def {name} appears in no {TUTORIAL_DIR}/*.das - the facade is the public API, and every facade def is demonstrated in a tutorial, or is a def no user program calls (the runtime, a loader chain, the scheduler, a server or a bench does) that REVIEW.das's FACADE_DEFS_WITHOUT_TUTORIAL lists with its reason")
+                "facade def {name} appears in no {TUTORIAL_DIR}/*.das - the facade is the public API, and every facade def is demonstrated in a tutorial, or is a def no user program calls (the runtime, a loader chain, the scheduler, a server or a bench does) that REVIEW.das's FACADE_DEFS_WITHOUT_TUTORIAL lists with its reason (ARCHITECTURE_TTS.md#text-to-speech)")
         }
         if (!word_in_any(rst_texts, name)) {
             gate_finding(path, line_no,
-                "facade def {name} appears in no {RST_DIR}/dasLLAMA_*.rst - the tutorial pages narrate every facade def (they are hand-written, not includes), or it is a def no user program calls that REVIEW.das's FACADE_DEFS_WITHOUT_TUTORIAL lists with its reason")
+                "facade def {name} appears in no {RST_DIR}/dasLLAMA_*.rst - the tutorial pages narrate every facade def (they are hand-written, not includes), or it is a def no user program calls that REVIEW.das's FACADE_DEFS_WITHOUT_TUTORIAL lists with its reason (ARCHITECTURE_TTS.md#text-to-speech)")
         }
     }
 }
@@ -146,8 +149,7 @@ let private AUDIO_CARRIER = "modules/dasLLAMA/dasllama/dasllama_audio_embedder.d
 let private VISION_CARRIER = "modules/dasLLAMA/dasllama/dasllama_vision_embedder.das"
 let private ASR_CARRIER = "modules/dasLLAMA/dasllama/dasllama_asr.das"
 
-// The licensed family namers per modality - the ARCHITECTURE_MEDIA.md carrier charters (§1.7,
-// §1.7b) ledger each with its reason.
+// The licensed family namers per modality - the ARCHITECTURE_MEDIA.md carrier charters ledger each with its reason.
 var private AUDIO_SEAM_EXEMPT <- {
     "modules/dasLLAMA/dasllama/dasllama_asr.das",
     "modules/dasLLAMA/dasllama/dasllama_metal_tower.das",
@@ -176,6 +178,7 @@ var private ASR_KIND_FILES <- { "dasllama_qwen3omni" => "dasllama_qwen3a" }
 var private VISION_SEAM_EXEMPT <- {
     "modules/dasLLAMA/dasllama/dasllama_metal_tower.das",
     "modules/dasLLAMA/dasllama/dasllama_vulkan_tower.das",
+    "modules/dasLLAMA/dasllama/dasllama_cuda_tower.das",
     "modules/dasLLAMA/harness/vision_lane_probe.das"   //! the lane probe pins a family's lane and mints its tower in memory - neither reaches the carrier
 }
 
@@ -229,16 +232,14 @@ def private collect_das_files(folder : string; var out : array<string>; prune_pr
     }
 }
 
-def private check_family_seams(carrier, kind_enum : string; exempt : table<string>; route_hint : string) {
+def private check_family_seams(carrier, kind_enum : string; exempt : table<string>; charter, licensed_why, route_hint : string) {
     var inscope kind_files : table<string; string>
-    check_family_seams(carrier, kind_enum, exempt, kind_files, "ARCHITECTURE_MEDIA.md's carrier charter", route_hint)
+    check_family_seams(carrier, kind_enum, exempt, kind_files, charter, licensed_why, route_hint)
 }
 
+//! `licensed_why` is the property every licensed namer in `exempt` shares, the test a new name meets
 def private check_family_seams(carrier, kind_enum : string; exempt : table<string>; kind_files : table<string; string>;
-                               charter, route_hint : string) {
-    var licensed <- [for (k in keys(exempt)); k]
-    licensed |> sort()
-    let licensed_text = join(licensed, ", ")
+                               charter, licensed_why, route_hint : string) {
     var inscope fams <- carried_families(carrier, kind_enum)
     for (fam in fams) {
         let owner = kind_files?[fam] ?? fam
@@ -265,7 +266,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
             let text = strip_line_comments(fread(p))
             for (n in names) {
                 if (contains_word(text, n)) {
-                    gate_finding(p, "names {n}, which the {fam} family owns - outside the family's own file a family type is named only in the carrier, in the licensed namers {charter} ledgers ({licensed_text}) and under tests/; route through the carrier ({route_hint})")
+                    gate_finding(p, "names {n}, which the {fam} family owns - outside the family's own file a family type is named only in the carrier, in the licensed namers {charter} ledgers ({licensed_why}) and under tests/; route through the carrier ({route_hint})")
                 }
             }
         }
@@ -275,7 +276,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // The backend-role partition, mechanically: every dasllama_<gpu>_*.das file's suffix is a role
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
-    "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma"
+    "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash"
 }
 
 var private GPU_ROLES_VULKAN <- {
@@ -284,7 +285,7 @@ var private GPU_ROLES_VULKAN <- {
 }
 
 var private GPU_ROLES_CUDA <- {
-    "classes", "common", "dispatch", "decode", "stream", "mtp_gemma"
+    "classes", "common", "dispatch", "decode", "stream", "tower", "mtp_gemma"
 }
 
 // the fastmath default, mechanically: a [metal_kernel] declaring fastmath=false reds unless
@@ -310,10 +311,23 @@ var private FASTMATH_OFF_EXEMPT <- {
     "metal_kq_gemv_q4032_ks_msl" => "b32_mvb_gate",
     "metal_kq_gemv_q5032_msl" => "b32_mvb_gate",
     "metal_kq_gemv_q5032_ks_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx4_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx4_ks_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx8_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx8_ks_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx4b_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx4b_ks_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx8b_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx8b_ks_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx6b_msl" => "b32_mvb_gate",
+    "metal_kq_gemv_mlx6b_ks_msl" => "b32_mvb_gate",
     "metal_b32_mvb" => "b32_mvb_gate",
     //! the classifier tail's selection: under fast math a NaN lane passes the ordered compare that floors it, and
     //! `cls_select_gate` in tests/test_metal_misc_kernels.das reds the recent window's landed NaN against the floor
-    "metal_cls_select_msl" => "cls_select_gate"
+    "metal_cls_select_msl" => "cls_select_gate",
+    //! the DFlash2 selector's sampled walk: under fast math its softmax parts from the host's by 1e-5, and `df_walk_soft_gate`
+    //! in tests/test_metal_misc_kernels.das reds q against the host walk's 1e-6 bar
+    "metal_dflash_walk_soft_msl" => "df_walk_soft_gate"
 }
 
 //! The `name="..."` a [metal_kernel] line declares, or "" where the line carries none.
@@ -1131,7 +1145,7 @@ def private check_exe_fn_global_restore {
         var line_no = 0
         for (line in split(strip_line_comments(text), "\n")) {
             line_no++
-            if (line |> starts_with("[init, boot_restore]") || line |> starts_with("[boot_restore, init]")) {
+            if ((line |> starts_with("[")) && annotation_has(line, "init") && annotation_has(line, "boot_restore")) {
                 generated = true
                 restore_line = line_no
             }
@@ -1167,16 +1181,23 @@ def private check_exe_fn_global_restore {
     }
 }
 
+//! the tier's text with comments stripped, "" where the tree carries no tier or its tier has no home switch (a fixture's cut-down copy)
+def private gpu_tier_text : string {
+    let path = "{DASLLAMA_DIR}/dasllama_gpu_tier.das"
+    return "" if (!fexist(path))
+    let text = strip_line_comments(fread(path))
+    return find(text, "def set_gpu_home_(") < 0 ? "" : text
+}
+
 //! the GPU home switch resets the tier's seats: the `= @@fn` globals through `[seat_reset]`'s walk, the flags a home's entry
 //! declares by value through `gpu_home_reset_flags` - every `g_*_installed` global but the arm's own `g_moe_gpu_installed`
 //! (the switch runs before any arm) and every global a public `install_*` seat, `set_moe_gpu_streams` or
 //! `set_rdec_chain_charged` assigns `on`, `true` or `false` must appear in that function's body, or the other home inherits
 //! the first one's declaration; the `set_moe_gpu_*_route` levers are the process's, not a home's (ARCHITECTURE_GPU.md#gpu-backends)
 def private check_gpu_home_reset_flags {
-    let path = "modules/dasLLAMA/dasllama/dasllama_gpu_tier.das"
-    return if (!fexist(path))   // a fixture tree without the tier carries no home switch to hold
-    let text = strip_line_comments(fread(path))
-    return if (find(text, "def set_gpu_home_(") < 0)   // a tier with no home switch (a fixture's cut-down copy) has nothing to reset
+    let path = "{DASLLAMA_DIR}/dasllama_gpu_tier.das"
+    let text = gpu_tier_text()
+    return if (empty(text))
     var owed : table<string; int>   //! flag global -> the line that declares or assigns it
     var reset_names : table<string>   //! the globals `gpu_home_reset_flags` assigns
     var in_setter = false
@@ -1229,6 +1250,95 @@ def private check_gpu_home_reset_flags {
     for (gname, at in keys(owed), values(owed)) {
         if (!key_exists(reset_names, gname)) {
             gate_finding(path, at, "`{gname}` is a flag a GPU home's entry declares, and `gpu_home_reset_flags` does not reset it - the other home would inherit this one's declaration after `set_gpu_home`")
+        }
+    }
+}
+
+//! the tier's globals declared `= @@fn` - the seats `[seat_reset]` walks, `var` and `var private` alike
+def private fn_seat_globals(text : string) : table<string> {
+    var seats : table<string>
+    for (line in split(text, "\n")) {
+        var rest = ""
+        if (line |> starts_with("var private ")) {
+            rest = slice(line, length("var private "))
+        } elif (line |> starts_with("var ")) {
+            rest = slice(line, length("var "))
+        }
+        if (!empty(rest) && find(rest, "= @@") > 0) {
+            seats |> insert(ident_prefix(rest))
+        }
+    }
+    return <- seats
+}
+
+//! the setters of the tier's function seats: every function of `dasllama_gpu_tier` whose body assigns one of `fn_seat_globals`
+def private gpu_tier_seat_setters(text : string) : table<string> {
+    var inscope seats <- fn_seat_globals(text)
+    var setters : table<string>
+    var fn = ""
+    for (line in split(text, "\n")) {
+        if (line |> starts_with("def ")) {
+            fn = def_name_of(line)
+            continue
+        }
+        continue if (empty(fn))
+        let body = strip(line)
+        continue if (find(body, " = ") <= 0)
+        if (key_exists(seats, ident_prefix(body))) {
+            setters |> insert(fn)
+        }
+    }
+    return <- setters
+}
+
+//! `name` among the names of a function's annotation lines (`[init]`, `[init, arch(...)]`, `[boot_restore, init]`, several lines joined)
+def private annotation_has(ann, name : string) : bool {
+    for (group in split(ann, "]")) {
+        let open = find(group, "[")
+        continue if (open < 0)
+        for (part in split(slice(group, open + 1), ",")) {
+            return true if (strip(part) == name)
+        }
+    }
+    return false
+}
+
+//! the home switch resets every seat and refills them from the installers alone (`register_gpu_home`, `register_gpu_home_shared`):
+//! a seat an `[init]` fills directly is empty after `set_gpu_home`, and the tier reads its declared default (a provider that answers
+//! nothing, a hook that declines) with no line said
+def private check_gpu_home_seat_registrants {
+    let tier_text = gpu_tier_text()
+    return if (empty(tier_text))
+    var inscope setters <- gpu_tier_seat_setters(tier_text)
+    dir(DASLLAMA_DIR) $(name) {
+        return if (!ends_with(name, ".das") || name == "dasllama_gpu_tier.das")
+        let path = "{DASLLAMA_DIR}/{name}"
+        var ann = ""
+        var fn = ""
+        var fn_init = false
+        var line_no = 0
+        for (line in split(strip_line_comments(fread(path)), "\n")) {
+            line_no++
+            if (line |> starts_with("[")) {
+                ann += line
+                continue
+            }
+            if (line |> starts_with("def ")) {
+                fn = def_name_of(line)
+                fn_init = annotation_has(ann, "init")
+                ann = ""
+                continue
+            }
+            if (line |> starts_with("}")) {
+                fn_init = false
+                continue
+            }
+            continue if (!fn_init)
+            for (setter in keys(setters)) {
+                if (find(line, "{setter}(") >= 0) {
+                    gate_finding(path, line_no, "`{setter}` fills a GPU home seat from `[init]` (`{fn}`): `set_gpu_home` resets every seat and refills them from the installers alone - register the call with `register_gpu_home` under its home, or `register_gpu_home_shared` where every home holds it alike, and run the installer from the `[init]` (ARCHITECTURE_GPU.md#gpu-backends)")
+                }
+            }
         }
     }
 }
@@ -1289,8 +1399,8 @@ let private TTS_BLOCKS_FILE = "modules/dasLLAMA/dasllama/dasllama_tts_blocks.das
 // the TTS block file's *_prepare mints, the layout helpers and the layout constants' declaration
 // lines, hashed in file order. A closure change with IMAGE_VERSION unmoved is red; the finding prints the
 // value to re-stamp with.
-let private IMAGE_LAYOUT_STAMP_VERSION = 54
-let private IMAGE_LAYOUT_STAMP_HASH = 0xac7d2ff25ee49b1ful
+let private IMAGE_LAYOUT_STAMP_VERSION = 60
+let private IMAGE_LAYOUT_STAMP_HASH = 0xda308a4c0917ee20ul
 
 // The helpers that decide WHERE bytes land: the page pad, the plane and total sizing, the
 // writer's append / zero-fill / header patch, the header's scalar stores, the lattice
@@ -1302,7 +1412,8 @@ var private LAYOUT_HELPERS <- {
     "w_append", "w_zeros", "w_header", "store_at", "kq_plane_name",
     "blob_push", "weight_slot", "conv1d_weight_row",
     "vk_mint_plane", "vk_mint_walk", "vk_mint_sink_append",
-    "gg_stream_plane"
+    "gg_stream_plane", "gg_job_span", "gg_plane_total", "tower_dev_put",
+    "kq_gather_rows_dev", "wd_gather", "vt_gather_kq_member", "tower_gather_q8_regions", "rnnt_dev_slab"
 }
 
 // The constants those helpers place bytes by, and the bands the two streaming writers stage
@@ -1311,7 +1422,7 @@ var private LAYOUT_HELPERS <- {
 // change that provably moves nothing re-stamps the hash alone.
 var private LAYOUT_CONSTANTS <- {
     "IMAGE_PAGE", "IMAGE_HEADER_BYTES", "SECTION_TABLE_SLACK",
-    "DWRITE_STAGING_BAND", "METAL_BAND_BLOCKS", "BLOB_ALIGN_FLOATS"
+    "DWRITE_STAGING_BAND", "METAL_BAND_BLOCKS", "BLOB_ALIGN_FLOATS", "TOWER_DEV_ALIGN"
 }
 
 def private is_archive_serializer(header : string) : bool =>
@@ -1326,7 +1437,8 @@ def private is_meta_serializer(header : string) : bool =>
 def private is_layout_function(file : string; header : string) : bool {
     return true if (is_archive_serializer(header))
     let name = def_name_of(header)
-    return true if (key_exists(LAYOUT_HELPERS, name))
+    // a bake writes a GPU flavor's device block - bytes the kernels read by layout
+    return true if (key_exists(LAYOUT_HELPERS, name) || name |> ends_with("_bake") || name |> ends_with("_bake_into"))
     return name == "build_image" || name == "parse_image" || (find(name, "_prepare") >= 0 && "{DASLLAMA_DIR}/{file}" == TTS_BLOCKS_FILE)
 }
 
@@ -1476,8 +1588,12 @@ def private check_image_layout_stamp {
     }
     return if (h == IMAGE_LAYOUT_STAMP_HASH && version == IMAGE_LAYOUT_STAMP_VERSION)
     if (version == IMAGE_LAYOUT_STAMP_VERSION) {
+        var inscope helpers <- [for (k in keys(LAYOUT_HELPERS)); k]
+        var inscope consts <- [for (k in keys(LAYOUT_CONSTANTS)); k]
+        helpers |> sort()
+        consts |> sort()
         gate_finding(IMAGE_FILE,
-            "the image layout closure changed (every Archive serializer, build_image, parse_image, every *_prepare mint of dasllama_tts_blocks.das, the layout helpers pad_to_page/w_page/plane_end/image_total_bytes/w_append/w_zeros/w_header/store_at/kq_plane_name/blob_push/weight_slot/conv1d_weight_row, and the layout constants IMAGE_PAGE/IMAGE_HEADER_BYTES/SECTION_TABLE_SLACK/DWRITE_STAGING_BAND/METAL_BAND_BLOCKS/BLOB_ALIGN_FLOATS): re-stamp IMAGE_LAYOUT_STAMP_HASH = {h}ul in modules/dasLLAMA/REVIEW.das; bump IMAGE_VERSION (still {version}) and IMAGE_LAYOUT_STAMP_VERSION with it only if the bytes moved, because a stale image at an unchanged path stays structurally valid and serves different bytes")
+            "the image layout closure changed (every Archive serializer, build_image, parse_image, every *_prepare mint of dasllama_tts_blocks.das, every *_bake / *_bake_into a GPU flavor's device block comes from, the layout helpers {join(helpers, "/")}, and the layout constants {join(consts, "/")}): re-stamp IMAGE_LAYOUT_STAMP_HASH = {h}ul in modules/dasLLAMA/REVIEW.das; bump IMAGE_VERSION (still {version}) and IMAGE_LAYOUT_STAMP_VERSION with it only if the bytes moved, because a stale image at an unchanged path stays structurally valid and serves different bytes")
     } else {
         gate_finding("modules/dasLLAMA/REVIEW.das",
             "the layout stamp is behind IMAGE_VERSION {version} - re-stamp: IMAGE_LAYOUT_STAMP_HASH = {h}ul, IMAGE_LAYOUT_STAMP_VERSION = {version}")
@@ -1926,6 +2042,51 @@ def private check_kq_gemv_grid_literals {
     }
 }
 
+let private METAL_PREFILL = "modules/dasLLAMA/dasllama/dasllama_metal_prefill.das"
+
+//! a rows8 format's strides: k4's superblock and its 144 bytes, k6's 210 bytes and 48 quant words, q8's 34-byte block and its 17 halves
+def private rows8_format_strides : array<string> => <- ["256u", "144u", "210u", "48u", "34u", "17u"]
+
+//! a `MetalRows8*` class that is no template and declares its own `[metal_kernel]` body carries none of a format's strides: the
+//! formats differ only in `MetalRows8T`'s hooks, so such a body is a format-free stamp (the prep, the probe)
+[arch(at = "ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit")]
+def private check_rows8_kernel_strides {
+    var inscope strides <- rows8_format_strides()
+    var cls = ""
+    var in_cls = false
+    var kernel = false
+    var classes = 0
+    var line_no = 0
+    let text = strip_line_comments(fread(METAL_PREFILL))
+    return if (empty(text))
+    for (line in split(text, "\n")) {
+        line_no++
+        let hdr = class_header(line)
+        if (!empty(hdr.name)) {
+            in_cls = (hdr.name |> starts_with("MetalRows8")) && !hdr.is_template
+            classes += in_cls ? 1 : 0
+            cls = hdr.name
+            kernel = false
+            continue
+        }
+        if (line |> starts_with("}")) {
+            in_cls = false
+            continue
+        }
+        continue if (!in_cls)
+        kernel ||= find(line, "[metal_kernel") >= 0
+        continue if (!kernel)
+        for (lit in strides) {
+            if (contains_word(line, lit)) {
+                gate_finding(METAL_PREFILL, line_no, "{cls} carries the format stride {lit} in its own `[metal_kernel]` body - a rows8 format is an arm of `MetalRows8T` (its scale words, codes, slot law and scale law are the template's hooks), never a kernel body of its own (ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit)")
+            }
+        }
+    }
+    if (classes == 0) {
+        gate_finding(METAL_PREFILL, "no `class MetalRows8*` found - the rows8 stride rule has no classes to walk; keep the spelling or move this check with it (ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit)")
+    }
+}
+
 def private check_cm2_stamp_tiles {
     var inscope templates <- cm2_format_templates(CM2_NO_EXEMPT)
     var inscope base_lines <- class_lines(DISCRETE_KERNELS, "class template KqCm2BatchT")
@@ -2344,7 +2505,7 @@ let private GEMM_GEN_FILES = [
     "modules/dasLLAMA/dasllama/dasllama_gemm_gen.das",
     "modules/dasLLAMA/dasllama/dasllama_gemm_schema.das"
 ]
-let private GEMM_GEN_STAMP_HASH = 0x54069c43b16d99f7ul
+let private GEMM_GEN_STAMP_HASH = 0x45fc139a1f074602ul
 
 [arch(at = "ARCHITECTURE_ENGINE_FORMATS.md#cpu-kernel-tiers")]
 def private check_gemm_gen_stamp {
@@ -2712,7 +2873,7 @@ def private check_shared_file_cites {
     }
 }
 
-[arch(at = "ARCHITECTURE_ENGINE.md#instrumentation-and-support")]
+[arch(at = "ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support")]
 def private check_harness_dashv {
     var files : array<string>
     collect_das_files("modules/dasLLAMA/harness", files, true)
@@ -2723,7 +2884,7 @@ def private check_harness_dashv {
         }
         continue if (!speaks_http)
         if (find(read_lf(path), "dasllama.io") >= 0) {
-            gate_finding(path, "requires dashv and names dasllama.io - a harness tool reaches the sidecar exchange through dasllama/dasllama_exchange, never with its own HTTP call (ARCHITECTURE_ENGINE.md#instrumentation-and-support)")
+            gate_finding(path, "requires dashv and names dasllama.io - a harness tool reaches the sidecar exchange through dasllama/dasllama_exchange, never with its own HTTP call (ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support)")
         }
     }
 }
@@ -3592,6 +3753,7 @@ def main() : int {
     check_image_layout_stamp()
     check_exe_fn_global_restore()
     check_gpu_home_reset_flags()
+    check_gpu_home_seat_registrants()
     check_race_bind_numbers()
     check_gpu_role_partition()
     check_fastmath_default()
@@ -3604,6 +3766,7 @@ def main() : int {
     check_cm2_ladder_sets()
     check_cm2_stamp_tiles()
     check_kq_gemv_grid_literals()
+    check_rows8_kernel_strides()
     check_kq_form_matrix()
     check_vk_extension_roster()
     check_cuda_stream_discipline()
@@ -3636,11 +3799,13 @@ def main() : int {
     read_rst(RST_DIR, "dasLLAMA_", rst_texts)
     check_tutorial_floor(tut_texts, rst_texts)
     gate_descriptor_census("modules/dasLLAMA/.das_module", ["modules/dasLLAMA/dasllama"])
-    check_family_seams(AUDIO_CARRIER, "AudioKind", AUDIO_SEAM_EXEMPT,
+    check_family_seams(AUDIO_CARRIER, "AudioKind", AUDIO_SEAM_EXEMPT, "ARCHITECTURE_MEDIA.md#tower-audio-charters",
+        "the ASR carrier, a GPU driver's family hooks, the ASR bench's serving pin, or the per-family bake tool",
         "load_audio_embedder / encode_audio / audio_probe_proj_dim")
-    check_family_seams(VISION_CARRIER, "VisionKind", VISION_SEAM_EXEMPT,
-        "load_vision_embedder / encode_image / vision_proj_dim")
-    check_family_seams(ASR_CARRIER, "AsrKind", ASR_SEAM_EXEMPT, ASR_KIND_FILES,
-        "ARCHITECTURE_MEDIA.md#tower-audio-charters", "dasllama_asr.das's public functions")
+    check_family_seams(VISION_CARRIER, "VisionKind", VISION_SEAM_EXEMPT, "ARCHITECTURE_MEDIA.md#tower-audio-charters",
+        "a GPU tower driver's family hooks, or the lane probe", "load_vision_embedder / encode_image / vision_proj_dim")
+    check_family_seams(ASR_CARRIER, "AsrKind", ASR_SEAM_EXEMPT, ASR_KIND_FILES, "ARCHITECTURE_MEDIA.md#tower-audio-charters",
+        "a file driving a family past the facade's verbs - the audio carrier, a GPU driver's family hooks, the ASR bench, a parity or race harness, or the per-family bake tool",
+        "dasllama_asr.das's public functions")
     return gate_verdict("dasllama")
 }

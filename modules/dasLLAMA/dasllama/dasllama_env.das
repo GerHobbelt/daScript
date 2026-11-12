@@ -114,7 +114,7 @@ struct public EngineEnv {
     @clarg_doc = "Advisory source-mapping readahead at gguf load (cold-conversion fix); =0 restores on-demand faulting."
     prefetch : bool = true
 
-    @clarg_doc = "Readahead of the prepared image at its map (madvise WILLNEED, synchronous on macOS): a purged page cache then reads the whole image at the SSD's rate before the first token - 103 GB in 15 s on the M5 - instead of paying 2.5x on the routed expert stacks over the first 128 tokens, and a WARM map pays ~2.5 s for the page walk in place of 65 ms. A serving process that runs for hours wants it; a bench, a test or a short session does not."
+    @clarg_doc = "Readahead of the prepared image at its map (madvise WILLNEED, synchronous on macOS): a purged page cache then reads the whole image at the SSD's rate before the first token - 103 GB in 15 s on the M5 - instead of paying 2.5x on the routed expert stacks over the first 128 tokens, and a WARM map pays ~2.5 s for the page walk in place of 65 ms. A serving process that runs for hours wants it; a bench, a test or a short session does not. An n-gram model's hash table is read ahead either way: its rows are random pages of the whole table, so an unread table hard-faults every token."
     prefetch_image : bool = false
 
     @clarg_doc = "The streaming silero VAD (`vad_iter_feed`, the live-mic callers) runs each feed's whole chunks through the GPU driver's VAD seat (Metal, or Vulkan where it serves) instead of the CPU chunk step; off, the measured-faster form for one 32 ms chunk. The batch VAD (`vad_probs`, `find_speech_timestamps`) takes the seat whatever this says; `set_vad_stream_gpu` is the in-process twin."
@@ -129,7 +129,7 @@ struct public GpuTierEnv {
     @clarg_doc = "One switch for the measured-best GPU rail set; any DASLLAMA_GPU_* knob still overrides individually. On a Vulkan build it is also the want the tower driver reads before any device init: the vision and audio towers' block loops serve on the device only while it is on, and decline `device` otherwise."
     gpu : Option<bool>
 
-    @clarg_doc = "The environment's spelling of the GPU home (the program's is `set_gpu_home`, dasllama-server's its `--gpu vulkan | cuda` key): on, the CUDA home takes the GPU tier's seats in place of the Vulkan home (with DASLLAMA_GPU on) - the whole-model driver for a dense q8 model on an NVIDIA card through the driver API and NVRTC, no Vulkan call made. Off, the Vulkan home holds the seats until a program moves them. A build without dasCUDA (`DAS_CUDA_DISABLED`, or a 32-bit host) has no CUDA home: the knob is ignored with one warning and the Vulkan home keeps the tier."
+    @clarg_doc = "The environment's spelling of the GPU home (the program's is `set_gpu_home`, dasllama-server's its `--gpu vulkan | cuda` key): on, the CUDA home takes the GPU tier's seats in place of the Vulkan home (with DASLLAMA_GPU on) - the whole-model driver for a dense q8 model on an NVIDIA card through the driver API and NVRTC, no Vulkan call made, and the vision towers (gemma3v, gemma4v, gemma4uv, qwen3v, qwen25v) on the CUDA tower driver; the audio towers stay the Vulkan tower's. Off, the Vulkan home holds the seats until a program moves them. A build without dasCUDA (`DAS_CUDA_DISABLED`, or a 32-bit host) has no CUDA home: the knob is ignored with one warning and the Vulkan home keeps the tier."
     cuda : bool = false
 
     @clarg_default_doc = "-1 (auto)"
@@ -285,7 +285,7 @@ struct public MetalEnv {
     @clarg_doc = "Serve the non-causal media span on the prefill driver (AttnArgs.uend); 0 declines it to the CPU arm, which then needs declared CPU intent."
     span : bool = true
 
-    @clarg_doc = "Serve tower/embedder encodes on the Metal tower driver - the gemma4uv chain, the gemma4v ViT and gemma3v SigLIP block loops (their exact-plane lanes), the whisper-class block loops, the gemma4a Conformer and the canary / parakeet FastConformer block loops (their f32 lanes), the whole StyleTTS2 (kitten / kokoro) synthesis - PL-BERT, the text and duration encoders, the duration head, prosody, the decoder, the harmonic source, the generator and the inverse STFT - on both weight lanes, the Pocket TTS codec and frame loop, the conv frontends (whisper im2col + the qwen3a conv2d, which serves the q8 default), the GigaAM encode and CTC head (both weight lanes: the f16 halfwords, the q8 slab), and the silero VAD seat; 0 pins the CPU tower."
+    @clarg_doc = "Serve tower/embedder encodes on the Metal tower driver - the gemma4uv chain, the gemma4v ViT and gemma3v SigLIP block loops (their exact-plane lanes), the whisper-class block loops, the gemma4a Conformer and the canary / parakeet FastConformer block loops (their f32 lanes), the whole StyleTTS2 (kitten / kokoro) synthesis - PL-BERT, the text and duration encoders, the duration head, prosody, the decoder, the harmonic source, the generator and the inverse STFT - on both weight lanes, the Pocket TTS codec and frame loop, the conv frontends (whisper im2col + the qwen3a conv2d, which serves the q8 default), the GigaAM encode and CTC head (all three weight lanes: the f16 halfwords, the q8 slab, the kq lane's own planes), and the silero VAD seat; 0 loads each family's CPU image, the lane whole on the CPU."
     tower : bool = true
 
     @clarg_doc = "Serve a tower's weighted GEMMs from a halfword twin of its weights on the crowned tensor mul_mm twins: the image's baked f16 twin plane where the mint bakes one (only for f16-sourced GEMMs, so it holds the file's own values), and the FastConformer chain's device twin of parakeet's f32 blob. Needs a tensor crown - a box without one, or an image without the plane, keeps the f32 route; 0 pins the f32 GEMM route - the A/B rail."
@@ -294,13 +294,16 @@ struct public MetalEnv {
     @clarg_doc = "Serve head-72 tower attention at %64 canvases on the lifted flash kernel (no score slab, no rowstat pass, no head restrides - the gemma3v-geometry ViTs); 0 pins the three-pass slab - the A/B rail."
     tower_flash : bool = true
 
-    @clarg_doc = "Serve the whisper decoder side (cross-KV; the decode step under wdec_step) on the Metal ASR-decoder driver; 0 pins the CPU decoder."
+    @clarg_doc = "Serve the whisper decoder side (cross-KV; the decode step under wdec_step) on the Metal ASR-decoder driver; 0 loads the lane's CPU image, the whole lane on the CPU."
     wdec : bool = true
 
-    @clarg_doc = "Serve the whisper DECODE STEP on the GPU too (needs wdec). Small decoders (n_text_state under the 512 floor; set_metal_wdec_step_min_d) keep the CPU rail - the per-dispatch latency floor beats them."
+    @clarg_doc = "Serve the whisper DECODE STEP on the GPU too (needs wdec); 0 loads the lane's CPU image, the whole lane on the CPU."
     wdec_step : bool = true
 
-    @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Metal ASR-decoder driver: the joint's encoder projection off the encode's device rows and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder - the A/B rail."
+    @clarg_doc = "Bake a whisper decoder narrower than 512 (tiny) into its Metal image with the decode STEP on the CPU - the device step's per-dispatch latency loses at that width; cross-KV stays on the device; that image is its own file (`-cstep`), keyed on the box's CPU configuration. 0 bakes the step onto the device at every width - the A/B rail."
+    wdec_small_cpu : bool = true
+
+    @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Metal ASR-decoder driver: the joint's encoder projection off the encode's device rows and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder on a CPU image - the A/B rail - while a Metal image's decode refuses: the image never runs on the CPU."
     rnnt : bool = true
 
     @clarg_doc = "Fused single-pass decode attention (a head of 64, 96, 128, 256 or 512 on every KV codec; sliding windows, attention sinks, the logit soft cap and a second head class included), on the single row, the speculative verify's rows and the batch; 0 is the A/B rail to the chunked pair."
@@ -317,6 +320,54 @@ struct public MetalEnv {
 
     @clarg_doc = "The K-quant rows sites (two to eight rows: the verify, the batch step, the prefill's short window) read x as the f16 twin the row producer stores beside it, for every format whose half-x route the box crowned (kq_rows_half_<fmt>); 0 keeps the f32 forms under every crown (the A/B rail)."
     kq_half : bool = true
+
+    @clarg_doc = "The per-32 planes' one-row GEMV (q5_1, iq4nl32, q4032, q5032 and the affine members) takes its wide form - a whole block a lane, x prescaled so an affine code decodes in place, one scale fold a block - on every plane of 512 rows or more; 0 pins the two-row and K-split forms (the A/B rail)."
+    b32_wide : bool = true
+
+    @clarg_doc = "The single row's dense FFN on a per-32 member (gate and up planes of one member in one buffer, 512 rows or more, the wide form on) reads both planes in one dispatch that stores act(gate) * up - no activation pass, no gate and up rows written; off by default - the 27B step measures it slower than the two GEMVs and the activation pass it replaces; 1 is the experiment rail."
+    b32_glu : bool = false
+
+    @clarg_doc = "The per-32 routed stacks' expert-indexed GEMV (q5_1, q5032 and the affine members; the codebook-table members iq4nl32 and q4032 keep the two-row form) takes the wide form - a whole block a lane, one expert row a simdgroup - on every expert of 512 rows or more; 0 pins the two-row form (the A/B rail)."
+    b32_moe_wide : bool = true
+
+    @clarg_doc = "The rows sites of five to eight rows (the verify, the batch step's rows tier) take the eight-row tensor stamps - a K-quant plane's where the box crowned its tensor tile (kq_mulmm_<fmt>), a q8 plane's under mulmm_q8: W streamed and decoded once for the panel on the tensor op, where the row forms stream it twice or decode it once a column; 0 keeps the row forms (the A/B rail)."
+    rows_mm8 : bool = true
+
+    @clarg_doc = "The rows sites of five to eight rows take the matrix-unit form where the box's layout probe passed: a 16 x 8 product a weight group with the codes filled from registers as exact halves and the scale applied once in fp32, K split over a threadgroup's eight simdgroups and met in threadgroup memory, no reduce dispatch; a k4, k6, iq4xs or q8 plane's and an affine member's (DASLLAMA_METAL_PREFILL_SKIP=rows8nomlx keeps the members on the small-batch forms, rows8noiq4xs the iq4xs planes on the eight-row stamps). 0 keeps the eight-row stamps (the A/B rail)."
+    rows_mt : bool = true
+
+    @clarg_doc = "A step of two to sixteen rows reads each distinct routed expert once over the rows that picked it (the rows' expert union) instead of once a (row, slot), over iq4xs stacks: the fused pair's per-row arithmetic over each expert's rows, its values the pair's bit for bit. 1 is the oracle rail, never a serving default - it measures slower on the 35B's verify, whose repeated expert reads already hit in the cache; 0 keeps the fused pair."
+    moe_union : bool = false
+
+    @clarg_doc = "The hyper-connection mixer of a five-to-eight-row step over four streams runs as four dispatches on the matrix unit: the grouped norm into the rows8 x table with the inverse norms and the inject rows' stream partials, the q8 down split by stream, the partials' finish through silu(lo / hc) into the up's table with the scatter logits, and the q8 up with the gated stream mean in its landing; 0 keeps the eight-dispatch chain (the A/B rail)."
+    hc_mix8 : bool = true
+
+    @clarg_doc = "The one-row hyper-connection mixer over an affine member's planes (mlx4b, mlx6b, mlx8b) runs as the fused pair - the down under the grouped norm with the inject rows, the up over silu(lo / hc) with the gated stream mean - on the member's fill; 0 keeps those sites on the staged chain (the norm, the down GEMV, silu, the up GEMV, the mean), a q8 pair keeps the fused pair either way (the A/B rail)."
+    hc_fused_aff : bool = true
+
+    @clarg_doc = "The routed block's fused pair (gate + up + act, down + shared down + combine) takes mlx4b and mlx8b expert stacks on the per-32 family's stamps, the wide gathered GEMV's lane map; 0 keeps those stacks on the per-stack route (the A/B rail)."
+    moe_aff_pair : bool = true
+
+    @clarg_doc = "The DFlash2 drafter's selector on the device: its pass's command buffer ends in the top-k over the draft rows' logits and the selector's walk, and the verify embeds its rows off the walk's picks, committed after the pass with no host wait between; 0 lands the logits and walks them on the host after a waited pass (the A/B rail)."
+    dflash_select : bool = true
+
+    @clarg_doc = "The DFlash2 drafter's device selector also draws a rejection-sampling round's drafts: each position's pick one draw of the stream's rng from the softmax of its top-k selector scores at the drafter's temperature, the candidates, their q and the stepped rng landed beside the picks instead of every draft row's logits; 0 lands the logits and draws on the host (the A/B rail)."
+    dflash_soft_pick : bool = true
+
+    @clarg_doc = "A rejected speculative round's recurrent replay is committed with no host wait: the next pass and verify queue behind it on the device while the host goes on, and the replay is waited when the parked verify it reads is released - by the next verify, a plain step, a quiesce; 0 waits it in the rollback seat (the A/B rail). An n-gram model's rollback waits regardless."
+    replay_unwaited : bool = true
+
+    @clarg_doc = "A rejected speculative round's recurrent replay binds the verify's tape slot as its stage inputs - the conv rows, the projections, beta and alpha at their offsets in the slot - so a recurrent layer replays as the history advance and the scan alone; 0 copies the slot back into the stage planes first, four copies a layer (the A/B rail)."
+    replay_tape : bool = true
+
+    @clarg_doc = "The DFlash2 drafter's greedy accept on the device: the verify a held pass feeds ends in the accept over its rows' picks and the drafted ids, landing the count, every row's pick and the committed row's logits for the host instead of every row's logits; 0 lands every row's logits and takes the committed row on the host (the A/B rail)."
+    dflash_accept : bool = true
+
+    @clarg_doc = "The DFlash2 round's verify encoded while its pass runs. 2 (default): a round whose verify reads no drafted id on the host before its join holds its pass unwaited under every acceptance, not only the greedy one - a sampled round's verify (the selection landing asking no penalty window over the drafts) is encoded and committed behind the pass, embedding its rows off the selector's picks, and the picks, with a drawing pass's candidates, q and stepped rng, land after the verify - and a hyper-connection or n-gram side-input model's round has its verify encoded while the pass runs, then the pass waited, the picks landed, the side rows gathered and poked, and the verify committed; 1 leaves the side-input model's verify encoded after its pass; 0 holds the greedy round of a model with neither alone (the A/B rails)."
+    verify_ahead : int = 2
+
+    @clarg_doc = "An n-gram side-input model's speculative commit stage as two buffers instead of five waited ones: the conv ring's save and the verify's rows into the ring encoded at the verify's tail, and a rejected round's ring restore and committed rows encoded after the recurrent replay in its buffer, which then commits unwaited like any model's replay; 0 runs the five waited buffers (the A/B rail)."
+    commit_one : bool = true
 
     @clarg_doc = "Apply the box profile's tensor-lane crowns (its runtime.metal_tensor set), so every family the box's race crowned serves its tensor twin; 0 leaves the set empty and every family on its base form past the routed twins' knee (`set_metal_moe_kq_twin_avg`) and the dev-W route, which ride the toolchain probe - what a GPU without the tensor lane (the M4 class) serves - the arm that proves a change, and the base kernel set, on that class from an M5."
     tensor : bool = true
@@ -374,6 +425,9 @@ struct public MetalEnv {
 
     @clarg_doc = "Single-pass B8 twin for K-quant small-batch mv at B=5..8; 0 is the A/B rail."
     kq_b8 : bool = true
+
+    @clarg_doc = "The decode step's fused dispatches: 0 the plain chain, 1 the fat-threadgroup iq4xs GEMV shape at every single-row site it serves and the deltanet conv + scan + gate as one dispatch wherever a group holds one row (the single row, the batch's rows), 2 the single row's fused chain as well - the layer norms in the GEMV prologues, the residual adds in the wo / deltanet-out epilogues, the router under its own norm, the routed gate, up and act in one dispatch and the routed down with the shared expert's and the combine onto the residual in one, no seam dispatch (a model every layer of which the chain serves; the plain chain elsewhere)."
+    kq_fat : int = 2
 
     @clarg_doc = "The device-side KV mirror's idle budget in MiB: the bytes idle mirrors evict down to once a step is served. A live step's demand is bounded by the device's largest buffer alone (unified memory: what fits, serves), and a step past that takes the CPU rails with one logged line."
     kv_mirror_mb : int = 4096
@@ -444,6 +498,9 @@ struct public MetalEnv {
 
 [EnvConfig(env_prefix = "DASLLAMA"), arch(at="../ARCHITECTURE_RUNTIME.md#env-knobs")]
 struct public VulkanEnv {
+    @clarg_doc = "Probe and serve Vulkan on macOS (MoltenVK). Off, the Vulkan home declines on macOS by name - no device, no arm - and every Vulkan test skips on its no-device path: the Mac build carries the module so its sources compile there, and Vulkan runtime evidence comes from a Linux box. On, the macOS probe runs as on any other host"
+    vk_mac : bool = false
+
     @clarg_default_doc = "auto"
     @clarg_doc = "Cooperative-matrix mode (auto = cm2 where the device has NV_cooperative_matrix2, else mm, else sdot4; `f16` and `int8` pick the KHR f16 and int8 batch tiles, which auto never does); the flash-attention twin needs it even when the GEMM runs sdot4."
     coopmat : string = ""
@@ -500,16 +557,16 @@ struct public VulkanEnv {
     @clarg_doc = "Vulkan flash attention: the decode fa kernel pick AND the cm2 prefill fa tile; 0 falls back to the chunked/scalar paths."
     vk_fa : bool = true
 
-    @clarg_doc = "Serve the vision towers' block loops (gemma4v, gemma3v, qwen3v, qwen25v), the audio towers' (the whisper-class towers, gemma4a, canary) and the TTS seats (the StyleTTS2 families kitten and kokoro, Pocket) on the Vulkan tower and TTS drivers - the announce is `dasLLAMA vulkan tower: <family> serves on the device`, once per model when it first serves; 0 pins the CPU chains, announced once as the knob decline."
+    @clarg_doc = "Serve the vision towers' block loops (gemma4v, gemma3v, qwen3v, qwen25v), the audio towers' (the whisper-class towers, gemma4a, canary) and the TTS seats (the StyleTTS2 families kitten and kokoro, Pocket) on the Vulkan tower and TTS drivers - the announce is `dasLLAMA vulkan tower: <family> serves on the device`, once per model when it first serves; 0 loads every tower lane's CPU image, the whole lane on the CPU."
     vk_tower : bool = true
 
-    @clarg_doc = "GigaAM's lane policy on the Vulkan tower: 1 prefers the exact lane - the block GEMMs on the f16 GEMM over the carrier's own halfwords - over the q8 image for an un-pinned load; 0 (the default, until the two lanes are timed on a Vulkan box) keeps the q8 image. Both lanes serve on the device; the family's lane pin overrides it, `set_vulkan_gigaam_exact_lane` is the in-process lever."
+    @clarg_doc = "GigaAM's lane policy on the Vulkan tower: 1 prefers the exact lane - the block GEMMs on the f16 GEMM over the carrier's own halfwords - over the q8 image for an un-pinned load; 0 (the default, until the two lanes are timed on a Vulkan box) keeps the q8 image. Both lanes serve on the device on the f16 GEMM feed alone (off it, every lane loads the CPU image); the family's lane pin overrides it, `set_vulkan_gigaam_exact_lane` is the in-process lever."
     vk_gigaam_exact : bool = false
 
-    @clarg_doc = "Serve the whisper decoder side (the per-window cross-KV and the decode step) on the Vulkan ASR-decoder driver - the announce is `dasLLAMA vulkan wdec: the whisper decoder serves on the device`, once per model; 0 pins the CPU decoder, announced once as the knob decline."
+    @clarg_doc = "Serve the whisper decoder side (the per-window cross-KV and the decode step) on the Vulkan ASR-decoder driver - the announce is `dasLLAMA vulkan wdec: the whisper decoder serves on the device`, once per model; 0 loads the lane's CPU image, the whole lane on the CPU."
     vk_wdec : bool = true
 
-    @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Vulkan ASR-decoder driver: the joint's encoder projection off the encode's device rows where the lane's projection is f32, and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder - the A/B rail."
+    @clarg_doc = "Serve the transducer greedy decode (parakeet, GigaAM's RNNT head) on the Vulkan ASR-decoder driver: the joint's encoder projection off the encode's device rows where the lane's projection is f32, and the whole loop in command buffers of rounds, the tokens read back once; 0 pins the CPU decoder on a CPU image - the A/B rail - while a Vulkan image's decode refuses: the image never runs on the CPU."
     vk_rnnt : bool = true
 
     @clarg_doc = "Merged k|v prefill GEMM - one dispatch over the adjacent k+v arena planes; 0 pins the split k + v dispatches for a same-build A/B."
@@ -551,11 +608,14 @@ struct public VulkanEnv {
     @clarg_doc = "cm2 split-k: 0 = the pick's own (the Vulkan wave model `cm2_gemm_pick`; the CUDA home's `cud_cm2_pick` splits a grid short of two blocks an SM until it fills the card and runs a full grid whole), 1 = off, N = force N k-chunks on either home (A/B instrument; shrinks if N strands an empty tail). On the KHR arm the chunks ride its one 128-column geometry."
     cm2_splitk : int64 = 0l
 
-    @clarg_doc = "The CUDA home's window chain on the MMQ GEMMs: the int8 one (`q8_mmq` and the leaves of Q4_K, IQ4_XS, Q4_0, IQ4_NL, Q5_0, Q5_1), the activations requantized to Q8_0 blocks between the GEMMs, as the token step's feeds are; and NVFP4's FP4 tensor leaf (`nv4_mmq`, W4A4: the activations quantized to e2m1 per token); a routed layer's MXFP4 expert stacks ride the same rung fed from the expert schedule (`mx4_fp4_mmq_moe`, the gathered rows as the MXFP4 feed; 0 keeps them on the cm2 s and e tiles). 1 = every plane whose format's leaf beat the cm2 tiles in the measured cards' windows, where its shape fits the tile (the output width a multiple of 128, the reduction of 256), runs on that leaf, the other planes on the f16-fed cm2 tiles; 2 = every leaf, the ones the cards split or lost on too (Q5_0, Q5_1) - a new card's own measurement; 0 = the cm2 tiles everywhere (A/B instrument). The FP4 leaf needs compute capability 120; below it an nv4 plane stays on the tiles under every value. The first window reads the value once and keeps it. The load log names the pick, and the value with the setter that gave it (`set_cuda_mmq_pin` under a test's pin)."
+    @clarg_doc = "The CUDA home's window chain on the MMQ GEMMs: the int8 one (`q8_mmq` and the leaves of Q4_K, IQ4_XS, Q4_0, IQ4_NL, Q5_0, Q5_1), the activations requantized to Q8_0 blocks between the GEMMs, as the token step's feeds are; and NVFP4's FP4 tensor leaf (`nv4_mmq`, W4A4: the activations quantized to e2m1 per token); a routed layer's MXFP4 or NVFP4 expert stacks ride the same rung fed from the expert schedule (`mx4_fp4_mmq_moe` / `nv4_fp4_mmq_moe`, the gathered rows as the stacks' FP4 feed; 0 keeps them on the cm2 s and e tiles). 1 = every plane whose format's leaf beat the cm2 tiles in the measured cards' windows, where its shape fits the tile (the output width a multiple of 128, the reduction of 256), runs on that leaf, the other planes on the f16-fed cm2 tiles; 2 = every leaf, the ones the cards split or lost on too (Q5_0, Q5_1) - a new card's own measurement; 0 = the cm2 tiles everywhere (A/B instrument). The FP4 leaf needs compute capability 120; below it an nv4 plane stays on the tiles under every value. The first window reads the value once and keeps it. The load log names the pick, and the value with the setter that gave it (`set_cuda_mmq_pin` under a test's pin)."
     cuda_mmq : int64 = 1l
 
     @clarg_doc = "The CUDA home's launches under programmatic dependent launch: a kernel is launched while the one before it in the stream still runs, and its entry wait (`griddepcontrol.wait`, in every emitted kernel on sm_90 and up) holds its reads until that one completes, so the launch latency rides under the predecessor's tail. 1 = on where the card is sm_90 or newer, 0 = plain stream order (A/B instrument). The device-ready log line names the state."
     cuda_pdl : int64 = 1l
+
+    @clarg_doc = "The window chain's deltanet scan on the discrete homes: 1 = the chunked form on the 16 x 16 cooperative tiles (`dn_scan_chunk_cls`: sixteen tokens a chunk, the state advanced once a chunk) wherever the device has them - CUDA, and Vulkan with KHR cooperative matrices at subgroup 32 - the per-token scan elsewhere; 0 = the per-token scan everywhere (A/B instrument). The token step's fused scan is not this knob's."
+    dn_chunk : int64 = 1l
 
     @clarg_doc = "The CUDA home's greedy chain: the next one-row step launched behind the running one on the device's own pick; 0 off, 1 every greedy step, -1 adaptive (backs off after a miss). A sampled session never chains."
     cuda_chain : int = 0
@@ -639,6 +699,36 @@ struct public HarnessEnv {
 
     @clarg_doc = "Model filename (inside the models dir) the image-turn attribution probe loads."
     probe_model : string = "Qwen3VL-8B-Instruct-Q8_0.gguf"
+
+    @clarg_doc = "harness/rows8_mt_race.das: a comma list of the arm names to race; empty races every arm."
+    rows8_arms : string = ""
+
+    @clarg_doc = "harness/rows8_mt_race.das: a comma list of words, a shape racing where its tag holds one; empty races every shape."
+    rows8_shapes : string = ""
+
+    @clarg_doc = "harness/rows8_mt_race.das: the rounds of the in-threadgroup split race, each timing every arm once."
+    rows8_rounds : int = 3
+
+    @clarg_doc = "harness/rows8_mt_race.das: race the in-threadgroup K split arms against the split-K form and its reduce."
+    rows8_tg : bool = false
+
+    @clarg_doc = "harness/moe_pair_race.das: a comma list of the arm names to race; empty races every arm (the two bases always run)."
+    moe_pair_arms : string = ""
+
+    @clarg_doc = "harness/moe_pair_race.das: per mille of a later row's picks drawn from the earlier rows' experts (450 reads ~38 distinct of 64 at eight rows)."
+    moe_pair_reuse : int = 450
+
+    @clarg_doc = "harness/moe_pair_race.das: the rows (streams), 1 to 8."
+    moe_pair_rows : int = 8
+
+    @clarg_doc = "harness/moe_pair_race.das: mlx4b races the engine's affine stamps on the Flash-Next MLX pack's routed block (the per-stack route against the fused pair, at one row and at eight) in place of the iq4xs raw-MSL forms."
+    moe_pair_fmt : string = "iq4xs"
+
+    @clarg_doc = "harness/hc_mix_race.das: a comma list of the arm names to race; empty races every arm (the two bases always run)."
+    hc_mix_arms : string = ""
+
+    @clarg_doc = "harness/rows8_tensor_probe.das: probe only the cooperative layout of this name; empty probes every one."
+    rows8_probe : string = ""
 
     @clarg_doc = "Use the 2D batch grid in the parity probe."
     batch_grid_2d : Option<int>

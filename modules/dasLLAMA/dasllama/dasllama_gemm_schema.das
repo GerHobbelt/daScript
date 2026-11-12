@@ -49,6 +49,7 @@ let Q8_BLOCK_ELEMS = KQ_B32_ELEMS
 let Q8_BLOCK_BYTES = Q8_BLOCK_ELEMS + 2l   //! a block's bytes: its quants and the f16 scale
 let Q8_QPB = 32l   // quant bytes per block
 let Q8_SPB = 2l    // scale bytes per block (f16 halfword)
+let Q8K_SUM_ELEMS = 16l   //! the Q8_K activation form's sum block: one int sum a 16 quants beside the per-superblock scale
 
 //! kq superblock element count (the alias of KQ_SB_ELEMS), and the DEVICE scale-row stride the
 //! gathers decode a kq format's scales to (kq_ssb below is the DISK/plane stride, per format);
@@ -105,8 +106,8 @@ def kq_reads_packed_planes(fmt : int64) : bool =>
 //! the kq ids whose block body decodes a codebook grid (iq3s, iq3xxs, iq2s, iq2xs, iq2xxs)
 def kq_is_grid(fmt : int) : bool => fmt == 33 || fmt == 34 || fmt == 23 || fmt == 24 || fmt == 25
 
-//! the kq ids whose nibbles pass a 16-entry codebook (iq4xs, iq4nl, iq3s4)
-def kq_is_lut(fmt : int) : bool => fmt == 44 || fmt == 45 || fmt == 35
+//! the kq ids whose nibbles pass a 16-entry codebook (iq4xs, iq4nl, iq3s4, nv4)
+def kq_is_lut(fmt : int) : bool => fmt == 44 || fmt == 45 || fmt == 35 || fmt == 49
 
 //! the kq ids whose tile reads nibble planes (k4, k5, k6, q40 and the codebook formats)
 def panel_is_nibble(fmt : int) : bool => fmt == 4 || fmt == 5 || fmt == 6 || fmt == 40 || kq_is_lut(fmt)

@@ -1,8 +1,8 @@
 # dasLLAMA Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_MEASUREMENT.md`. Planned work:
-`followup_general.md`, `followup_vulkan.md`, `followup_metal.md`. `tests/`, `benchmarks/`,
+docs: `ARCHITECTURE.md`, `ARCHITECTURE_ENGINE.md`, `ARCHITECTURE_ENGINE_SUPPORT.md`, `ARCHITECTURE_MEASUREMENT.md`.
+Planned work: `followup_general.md`, `followup_vulkan.md`, `followup_metal.md`. `tests/`, `benchmarks/`,
 `performance/` and `harness/` carry their own `REVIEW.md`.
 
 **A change to the tokenizer - `dasllama/dasllama_tokenizer.das`, `dasllama/dasllama_spm.das`,
@@ -67,18 +67,18 @@ gives it a `MODULE_AREAS` row naming those areas and a `MODULE_WITNESSES` row na
 `model-free` or `stocked` `llm` test file that runs its code, in the same change.** A module with
 no row runs every area, one with `llm` and no witness row the core set: safe, and slower each PR.
 
-**A diff after which an area's tests, or a `model-free` or `stocked` `llm` test file, run an
-existing module's code that its `MODULE_AREAS` or `MODULE_WITNESSES` row omits adds the area or
-the file to the row in the same change.** A new caller counts, wherever it sits; a row missing an
-area or a file makes `run.das -- --changed` skip those tests, so a regression there goes unrun.
+**A diff after which a test file runs an existing module's code, where that module's
+`MODULE_AREAS` row reaches the file through none of its areas and its `MODULE_WITNESSES` row does
+not name it - so `tests/run.das -- --changed` does not plan the file for that module - adds one
+area or the file to the row in the same change.** A test file that starts loading an LLM GGUF
+runs the `dasllama/dasllama_arch_*.das` file registering that GGUF's `general.architecture`.
 
 **A `[test]` file with a `require dasllama/...` line of its own, wherever the diff puts it, and
-every `dasllama/` change answer to this folder's `tests/REVIEW.md` - open it; the walk does not
-surface it for a `dasllama/`-only diff.**
+every `dasllama/` change answer to this folder's `tests/REVIEW.md`.**
 
-**A diff that changes the body, parameters or return type of a CPU kernel - a function in
-`dasllama/dasllama_math*.das` that runs on the CPU and writes an output buffer from operand
-buffers - applies `tests/REVIEW_KERNEL_CELLS.md`.**
+**A diff that adds a CPU kernel, or changes the body, parameters or return type of one - a
+function in `dasllama/dasllama_math*.das` that runs on the CPU and writes an output buffer from
+operand buffers - applies `tests/REVIEW_KERNEL_CELLS.md`.**
 
 **A diff that adds, moves or removes a `[test]` file outside this folder's `tests/` with a
 `require dasllama/...` line of its own adds, corrects or drops its row, with the reason it lives
@@ -165,9 +165,10 @@ to a require, new or existing, in `dasllama/dasllama.das` or in a file it reache
 requires alone, or adds an `[EnvConfig]` area struct, applies `REVIEW_FACADE.md` too.**
 
 **A diff that does any of these, wherever it sits, applies `REVIEW_KQ_FORMATS.md`: adds a weight
-plane a backend's serving call reads, or changes which `KqFmt` members such a plane is served in;
-makes a backend's serving call read a weight format in a form other than its disk bytes; or states,
-in checked-in text, a commit message or the PR body, that a backend serves a weight format.**
+plane a backend's serving call reads, or changes which `KqFmt` members such a plane is served in,
+or makes the load accept a `.scale` tensor beside such a plane; makes a backend's serving call read
+a weight format in a form other than its disk bytes; or states, in checked-in text, a commit
+message or the PR body, that a backend serves a weight format.**
 
 **A diff that does any of these, wherever it sits, applies `REVIEW_KQ_FORMATS.md` too: turns a
 weight-format id (a `KqFmt` member, a GGUF type number, or the int a generated kernel takes as its
@@ -184,13 +185,20 @@ Every recorded row, tune sidecar and exchange entry carries the release, so a bu
 **A change that invalidates only images never bumps `DASLLAMA_RELEASE` - it applies
 `REVIEW_IMAGE.md`.**
 
-**A diff that adds or changes a `dasllama/dasllama_common.das` function working through or reporting
-on another module's hook, moves a `dasllama/` stage's work onto a GPU hook, calls a `set_*_q8`
-lane setter under `dasllama/` or `harness/`, or adds or changes an override (an environment knob,
-a non-private `dasllama/` setter a file outside `tests/` calls, or an on-disk state file a run
-writes or a user places, any of them moving a gate, policy or threshold off its default) or its
-announce (the line a run prints where the override changes the outcome) applies
+**A diff that adds or changes a `dasllama/dasllama_common.das` function that reaches, or reports
+on, another module's hook (a function-typed global another module's `[init]` sets) applies
 `REVIEW_OVERRIDES.md` (beside this file) too.**
+
+**A diff that moves a `dasllama/` stage's work onto a GPU hook (a hook a GPU driver module's
+`[init]` sets) applies `REVIEW_OVERRIDES.md` too.**
+
+**A diff that calls a `set_*_q8` lane setter under `dasllama/` or `harness/` applies
+`REVIEW_OVERRIDES.md` too.**
+
+**A diff that adds or changes an override - an environment knob, a non-private `dasllama/` setter
+a file outside `tests/` calls, or an on-disk state file a run writes or a user places, any of them
+moving a gate, policy or threshold off its default - or an override's announce (the line a run
+prints where the override changes the outcome) applies `REVIEW_OVERRIDES.md` too.**
 
 **A call site a diff adds - not a call it moved from another site - of a CPU or GPU matrix
 multiply whose weight operand is an f32 plane, outside a correctness-comparison path (one only
@@ -201,11 +209,12 @@ site that must stay f32 for another reason is ledgered on its file's charter lin
 the companion `ARCHITECTURE.md#file-charters` routes to, saying what the file holds); a call-site
 comment does not discharge this.
 
-**A caller and a callee whose every caller sits under this folder never both check one guard: the
-caller keeps the check and the callee drops it when the callee is `[cold_path]`; where the caller's
-check also gates its own work, the caller computes the decision once and passes it to the callee;
-otherwise the caller's copy goes.**
-An edit to either copy leaves the caller testing a condition the callee no longer applies.
+**One decision computed twice along a call chain under this folder - a helper the caller calls
+counting as the caller - is a defect: compute it once and pass it.** An edit to one copy leaves
+the other testing a condition the first no longer applies.
+
+**Where a guard sits in both a caller and a `[cold_path]` callee whose every caller carries the
+same guard, the caller keeps it and the callee drops it.**
 
 **Logic or a named constant that two files in one folder both use, and that neither the language nor
 the test contract forces them to restate (a test's CPU reference copy of the arithmetic it checks is
@@ -249,29 +258,30 @@ checklist routed this diff here, updates that text in the same change** - no lin
 consumer requires only this module's public entry modules, matched by the resolved file's
 path under `modules/dasLLAMA/` - is a defect:** the path match dropped or narrowed, an error
 text that no longer names the facade to require instead, or a module added to its allowed set
-without both halves of the pair that makes it an entry module - the `ARCHITECTURE_ENGINE.md`
+without both halves of the pair that makes it an entry module - the `ARCHITECTURE_ENGINE_SUPPORT.md`
 charter line naming it a sanctioned public entry point, and the DASLLAMA001 error text
 naming it beside the facade. The allowed set is the table in the lint.
 
 **`options _dasllama_internal` belongs only in a file whose job is to reach engine internals: an
 engine file under `dasllama/`, a test, harness, benchmark, or rig this module owns, or a consumer
-`ARCHITECTURE_ENGINE.md#instrumentation-and-support` names as ruled** - a symbol the facade lacks is
+`ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support` names as ruled** - a symbol the facade lacks is
 added to `dasllama/dasllama.das`, not obtained by adding this option to the consumer.
 
-**A file whose entry under `ARCHITECTURE_ENGINE.md#instrumentation-and-support` rules its
+**A file whose entry under `ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support` rules its
 `options _dasllama_internal` re-exports an engine module with `require ... public` only where
 that entry names the re-export; any other re-export is a defect - the file's own requirers reach
 the symbol through `dasllama/dasllama.das` instead.**
 
 **Checked-in text - docs, comments, or string data, any language - that describes a mechanism of
-the reference build (any third-party engine, library or runtime whose figure a sentence compares
-with this module's own), or names that build, its binaries or symbols, wherever the diff puts it -
-and the commit message or PR body of such a diff - applies `REVIEW_UPSTREAM.md`.**
+the reference build (any third-party engine, library or runtime whose figure any checked-in text
+of this module compares with this module's own), or names that build, its binaries or symbols,
+wherever the diff puts it - and the commit message or PR body of such a diff - applies
+`REVIEW_UPSTREAM.md`.**
 
-**A diff that changes the work a `HOW_TO_*.md` tells its author to do - a step added or dropped, a
-file the author must touch, a table, fixture or probe entry the work must supply, or a gate it must
-pass - updates that HOW_TO in the same change.** A how-to is the next author's whole brief: a step
-dropped there is a step the next author skips without knowing.
+**A diff that adds a step, a file to touch, a table, fixture or probe entry, or a gate to the work
+a `HOW_TO_*.md` covers, where that HOW_TO does not name it, names it there in the same change.** A
+how-to is the next author's whole brief: a step missing there is a step the next author skips
+without knowing.
 
 **Legal attribution - a third party's copyright line, licence name, or licence text - lives in
 a model card (the provenance-and-licence page beside a released model or pack), this folder's

@@ -7,14 +7,27 @@ host-built programs, `ARCHITECTURE_GC.md` gc roots, `ARCHITECTURE_SHARED.md` sha
 the inliner's conditional call lowering.
 The rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
 
+## Returned locals captured by blocks or heap literals {#return-local-storage}
+
+`VarCMRes` can alias a returned local to the caller's result buffer. That storage is
+addressed through the current context's `abiCMRES`. A heap-mode array literal
+temporarily redirects `abiCMRES` to its element buffer. A block invoked by another
+function can run with that function's result buffer; its captured stack frame does
+not restore the defining function's `abiCMRES`. Locals referenced inside either
+shape therefore retain stack storage and are copied or moved on return. The check
+covers both reads and writes, including references nested in another block.
+
 ## The module-cache read in `trySerializeProgramModule` (`ast_parse.cpp`) {#module-cache-read}
 
 The front end parses modules in require order. When a module cache is installed
 (`ModuleFileCache`), each module first tries `trySerializeProgramModule`. The reader stands at
 the next record and checks that the record names this file, that the size and content hash of
 the bytes the compile's `FileAccess` serves for that name match (never a stat, so a file that is
-not on disk under that name is covered, and a rewrite that leaves the bytes alone serves), and
-that every compile-time input the record's macros pinned
+not on disk under that name is covered, and identical rewrites serve).
+The header also stamps every textual include through that same access. Its
+include count is bounded before allocation, and served records retain those
+stamps for writeback. A changed or missing include cuts off the stream.
+The reader checks that every compile-time input the record's macros pinned
 (`add_module_cache_dependency` - a file's bytes, an environment variable's value under
 `env:NAME`, a command-line flag's occurrences under `arg:--flag`; and the builtin module's
 presence under `module:NAME`, which the `builtin_module_exists` fold pins itself, so a build
@@ -119,20 +132,10 @@ twice by two callers. The call saves and restores the environment's bound progra
 and compiling names around the walk in a scope object, since it may run mid-parse of another
 module and an unwind must put them back; the symbol state its passes compute lives on its own
 `Program` (`#program-scoped-symbol-state`), so the caller's - which may be mid-simulate with a JIT reading it - is
-untouched. One recursive mutex serializes every late require in the process. The late walk has
-no module cache of its own: a stream holds many compiles in order, shared modules written once
-(a persistent serializer, dastest's `--ser`), read at a parse's start and written at its end.
-A late require issued after the compile - a simulate macro, an `[init]` of the program - finds
-the reader between records, so its modules are the next records of that compile, read from the
-environment's bound serializer and written back through the same writer from its cursor
-(`writtenModules`), and the host's writeback at its end repeats nothing; the hosts keep their
-cache armed through `simulate` (`utils/daslang`, `utils/daslang-live`), where that case lands -
-the JIT's emitter is it. A late require nested in a compile - a macro during a parse (the bound
-program's `isCompiling`), a macro module's `[init]` during its record's read (the reader's
-`readingRecord`) - would write its records ahead of the requirer's, which the reader meets at
-the requirer's position, or read mid-record; so a nested walk hides the stream for its duration
-(`CompileEnvScope`), parses its modules from source, once per process, and pushes no
-record. A module whose parse failed pushes no record either, whatever the walk.
+untouched. One recursive mutex serializes every late require in the process. The late walk is
+a compile of its own and never joins another compile's stream: under `CodeOfPolicies::module_cache`
+it reads and writes its own `ModuleFileCache` at the default path keyed by the target's file, as a
+script's `compile_file` does. A module whose parse failed pushes no record.
 
 ## Program-scoped symbol state (`ast.h`, `ast_export.cpp`, `ast_allocate_stack.cpp`) {#program-scoped-symbol-state}
 

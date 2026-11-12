@@ -78,7 +78,7 @@ reused as-is.
 | `metal/msl_types.das` | hand | The two layout units MSL adds over `daslib/shader_emit_common`'s spellings: `msl_tg_elem_bytes`, a threadgroup element at MSL's plain stride (a 3-lane vector strides four lanes), and `msl_buffer_elem_name`, the buffer element spelling, where a 3-lane element takes MSL's `packed_T3` (das packs tightly; unified memory means the das array IS the buffer). |
 | `metal/metal_builtins.das` | hand | Metal-only builtin surface over the shared lingua franca (the spirv_builtins pattern): re-exports `daslib/shader_lingua_franca` (whence `gl_WorkGroupSize` and the four `gl_Subgroup*` IDs, shared with dasSpirv) and adds the `simd_sum`/`simd_max`/`simd_shuffle*` intrinsics (Metal spellings, float/int/uint). The CPU bodies return their argument unchanged - on the CPU a simdgroup is one lane. The int and uint `atomicAdd` both emitters lower sit in the lingua franca with a CPU body that adds and returns the old value. |
 | `metal/msl_emit.das` | hand | The text emitter: `generate_msl(fn, var errors, cfg, var census, var tgmem) : string`. Manual recursion (`emit_value`/`emit_stmt`, mirroring `spirv_emit`). Kernel-signature synthesis from `@ssbo` globals (the one structural novelty - below). Records the construct census at every emit site. An `atomicAdd` on an `@ssbo` or `@workgroup` element lowers to a relaxed `atomic_fetch_add_explicit` through the element's address space; a local, a state member or a float element is refused by name. |
-| `metal/msl_shader.das` | hand | `[metal_kernel]` function-macro (`MetalKernel : AstFunctionAnnotation`, modeled on `SpirvShader`), applied to a **class method**; args: `name`, `fastmath` (default **true**). `apply` declares the public MSL-text global - the `name=` argument, or `<Class>_<method>_msl` derived from the method - plus a `<name>_fastmath : bool` companion feeding the pipeline-compile options; **`fixup` fills `glob.init = new ExprConstString(...)`** - the initializer is a constant string, so nothing has to be called to build it and the late `fixup` pass is enough. Does `require msl_emit public` + `require metal_builtins public`. |
+| `metal/msl_shader.das` | hand | `[metal_kernel]` function-macro (`MetalKernel : AstFunctionAnnotation`, modeled on `SpirvShader`), applied to a **class method**; args: `name`, `fastmath` (default **true**), `max_threads` (absent: none; any value but a positive count is refused; a positive count declares `[[max_total_threads_per_threadgroup(N)]]` on the entry, so the compiler fits the threadgroup - spilling registers - where it would cap the pipeline under it, as the M1 family does to a 1024-lane kernel holding 64 floats a lane). `apply` declares the public MSL-text global - the `name=` argument, or `<Class>_<method>_msl` derived from the method - plus a `<name>_fastmath : bool` companion feeding the pipeline-compile options; **`fixup` fills `glob.init = new ExprConstString(...)`** - the initializer is a constant string, so nothing has to be called to build it and the late `fixup` pass is enough. Does `require msl_emit public` + `require metal_builtins public`. |
 | `metal/das_metal_boost.das` | hand | Host sugar over `das_metal`: `with_metal_device`, `pipeline_from_kernel` (compile + error surfacing), unified-memory buffer helpers, `run_compute_1d` one-liner, live-object leak assert. `require das_metal` -> usable only where the C++ module exists. |
 | `CMakeLists.txt` | hand | `ADD_MODULE_DAS_FROM_DESCRIPTOR(metal metal)` unconditional (rows derived from `.das_module`, emitter everywhere); `IF(APPLE)`: `ADD_MODULE_CPP(DasMetal)` + `ADD_MODULE_LIB` + frameworks. Install rule mirrors dasSpirv's. |
 
@@ -252,6 +252,29 @@ The `devab` steps hand `matmul2d` two device tensors of half and stage nothing: 
 tile, no barrier, the reduction width a run-time extent. `devab` reads B in the weight layout, one
 row an output column; `devabnt` reads B in its natural layout, one row a reduction step. A float
 operand is refused, since the pair exists for the native half x half path.
+
+## 11. tmm2d register-left products {#tmm2d-register-left}
+
+The `rx` flavor hands `matmul2d` a LEFT operand the lanes fill from registers - a cooperative input tensor of half,
+`tmm2d_rx_left(acc, i, v)` an element a call - and a right operand that is a device half table of `n` rows, read
+`kk` deep a run (`tmm2d_rx_run(acc, koff)`, a slice at k offset `koff`), each run overwriting the product
+(`mode::multiply`), which the lanes read back by owned element (`tmm2d_rx_dest`, `tmm2d_rx_dest_valid`, the counts
+`tmm2d_rx_left_count` / `tmm2d_rx_dest_count`). Nothing is staged and no barrier runs: a weight that decodes to a few
+exact halves per lane goes straight from its bytes into the matrix unit, the form a small-M GEMM (the eight-row
+verify) takes, where a staged tile pays the threadgroup memory round trip for every weight.
+
+`tmm2d_rx_begin_i8` opens the same product over a LEFT operand of int8 elements, filled four signed bytes a word
+(`tmm2d_rx_left4(acc, i0, u)`, elements `i0` .. `i0 + 3`, lowest byte first): a code that is an exact small integer
+but whose product with its scale is not an exact half enters as the code, and the kernel applies the scale to the
+product. The two fills are each other's refusal - a half fill on an int8 product, or the reverse, is a shader
+error, since the packed word would land converted into elements of the other type.
+
+Which (row, k) a lane's left element `i` is, and which (row, column) its destination element, is the DEVICE's
+layout, not the API's: the index is `get_multidimensional_index`'s answer on that GPU, and another Apple generation
+answers differently. A kernel on this flavor assumes a layout, and the engine that dispatches it probes the layout on
+the box first and keeps the kernel off where the probe disagrees. The destination pads `n` to 16 columns; a lane's
+element in a pad column reads `tmm2d_rx_dest_valid` false. The CPU twins are inert - a kernel on this flavor is
+GPU-only, its oracle a plain CPU product.
 
 ## Shim autorelease pools {#shim-autorelease-pools}
 

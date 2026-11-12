@@ -12,6 +12,7 @@ options _dasllama_internal = true
 require daslib/clargs
 require daslib/fio
 require daslib/strings_boost
+require dastest/fs
 require strings
 require math
 require dasllama/dasllama_env
@@ -61,6 +62,10 @@ struct RunArgs {
     @clarg_short = "n"
     @clarg_doc = "Repeat count — explicit only (default 1, never best-of-N)"
     nreps : int = 1
+
+    @clarg_short = "b"
+    @clarg_doc = "Files per child (default 10): past 1 the child compiles its files as ONE program (dastest --together), so the engine's parse and JIT are paid once a batch and each file still reports as its own; a batch that dies before every file's verdict reruns the files without one, one child each. The image suite's child always runs alone; 1 = one child a file"
+    batch : int = 10
     @clarg_name = "no-tune"
     @clarg_doc = "Short-circuit the [tune] framework in every child (DAS_TUNE_POLICY=reference): the reference bodies run — the portable tier's arm"
     no_tune : bool
@@ -80,7 +85,8 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
         return <- [ "modules/dasLLAMA/tests/test_metal_decode_parity.das" ]
     } elif (name == "mtp") {
         return <- [ "modules/dasLLAMA/tests/test_metal_mtp_parity.das",
-                    "modules/dasLLAMA/tests/test_mtp_gemma_drafter.das" ]
+                    "modules/dasLLAMA/tests/test_mtp_gemma_drafter.das",
+                    "modules/dasLLAMA/tests/test_dflash_drafter.das" ]
     } elif (name == "prefill") {
         return <- [ "modules/dasLLAMA/tests/test_metal_prefill_parity.das" ]
     } elif (name == "matrix") {
@@ -134,6 +140,7 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_from_template.das",
                     "modules/dasLLAMA/tests/test_gguf_quant.das",
                     "modules/dasLLAMA/tests/test_gguf_shards.das",
+                    "modules/dasLLAMA/tests/test_safetensors.das",
                     "modules/dasLLAMA/tests/test_gpu_serving_declines.das",
                     "modules/dasLLAMA/tests/test_gpu_home.das",
                     "modules/dasLLAMA/tests/test_gpu_shared_units.das",
@@ -219,6 +226,8 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_gemma4uv.das",
                     "modules/dasLLAMA/tests/test_gemma4v.das",
                     "modules/dasLLAMA/tests/test_gigaam.das",
+                    "modules/dasLLAMA/tests/test_mlx_snapshot.das",
+                    "modules/dasLLAMA/tests/test_mlx_qwen4exp.das",
                     "modules/dasLLAMA/tests/test_nmt.das",
                     "modules/dasLLAMA/tests/test_gpu_model_swap.das",
                     "modules/dasLLAMA/tests/test_gpu_moe_shexp.das",
@@ -297,7 +306,9 @@ def suite_files(name : string) : array<string> {   // nolint:STYLE038 - a flat s
                     "modules/dasLLAMA/tests/test_metal_format_census.das",
                     "modules/dasLLAMA/tests/test_mtp.das",
                     "modules/dasLLAMA/tests/test_mtp_gemma_drafter.das",
+                    "modules/dasLLAMA/tests/test_dflash_drafter.das",
                     "modules/dasLLAMA/tests/test_parity.das",
+                    "modules/dasLLAMA/tests/test_interpreter.das",
                     "modules/dasLLAMA/tests/test_parity_pregate.das",
                     "modules/dasLLAMA/tests/test_parrot.das",
                     "modules/dasLLAMA/tests/test_ple_modes.das",
@@ -349,18 +360,19 @@ let TESTS_DIR = "modules/dasLLAMA/tests"
 def area_tests(area : string) : array<string> {
     if (area == "audio") {
         return <- [ "test_asr_verbs.das", "test_audio.das", "test_audio_embedder.das", "test_dasllama_lint_contracts.das", "test_gigaam.das",
-                    "test_parrot.das", "test_rnnt.das", "test_tower_asr_kernels.das", "test_tower_helpers.das", "test_vad.das", "test_vulkan_tower_kernels.das", "test_whisper.das" ]
+                    "test_interpreter.das", "test_parrot.das", "test_rnnt.das", "test_tower_asr_kernels.das", "test_tower_helpers.das", "test_vad.das",
+                    "test_vulkan_tower_kernels.das", "test_whisper.das" ]
     } elif (area == "vision") {
         return <- [ "test_attn_span.das", "test_gemma3v.das", "test_gemma4uv.das", "test_gemma4v.das", "test_qwen25v.das",
                     "test_qwen3v.das", "test_tower_helpers.das", "test_vision.das", "test_vision_chat.das",
                     "test_vision_embedder.das", "test_vulkan_tower_kernels.das" ]
     } elif (area == "tts") {
-        return <- [ "test_f32_batch_tile_perms.das", "test_parrot.das", "test_storyteller_restart.das", "test_storywish.das", "test_tts_blocks.das", "test_tts_facade.das",
+        return <- [ "test_f32_batch_tile_perms.das", "test_interpreter.das", "test_parrot.das", "test_storyteller_restart.das", "test_storywish.das", "test_tts_blocks.das", "test_tts_facade.das",
                     "test_tts_g2p.das", "test_tts_kitten.das", "test_tts_kokoro.das", "test_tts_pocket.das",
                     "test_tts_postag.das", "test_tts_textnorm.das", "test_tts_voice_prompts.das", "test_vulkan_tts_conv_kernels.das",
                     "test_vulkan_tts_kernels.das", "test_vulkan_tts_pocket_kernels.das", "test_vulkan_tts_source_kernels.das" ]
     } elif (area == "translate") {
-        return <- [ "test_nmt.das" ]
+        return <- [ "test_interpreter.das", "test_nmt.das" ]
     } elif (area == "infra") {
         return <- [ "failed_dasllama_lint_require.das", "failed_dasllama_lint_sidedoor.das", "test_bench_records_schema.das", "test_bench_rows.das",
                     "test_box_ident.das", "test_box_profile.das", "test_compares.das", "test_dasllama_lint_contracts.das",
@@ -373,13 +385,13 @@ def area_tests(area : string) : array<string> {
     } elif (area == "llm") {
         return <- [ "test_accel_backend.das", "test_affinity_predicates.das", "test_arch_registry.das", "test_batch_decode.das", "test_bench_rows.das",
                     "test_batch_grid.das", "test_chat.das", "test_deltanet.das", "test_dispatch_shaping.das", "test_driver_knob_getters.das", "test_facade.das",
-                    "test_flash.das", "test_forward.das", "test_from_template.das", "test_fused_decode.das", "test_gguf_quant.das", "test_gguf_shards.das",
+                    "test_flash.das", "test_forward.das", "test_from_template.das", "test_fused_decode.das", "test_gguf_quant.das", "test_gguf_shards.das", "test_safetensors.das", "test_mlx_snapshot.das", "test_mlx_qwen4exp.das",
                     "test_gpu_home.das", "test_gpu_model_swap.das", "test_gpu_moe_shexp.das", "test_gpu_perop_kv_codec.das", "test_gpu_perop_kv_codec_iq.das", "test_gpu_perop_kv_codec_k.das", "test_gpu_resident_codec_llama_iq.das", "test_gpu_resident_codec_llama_k.das", "test_gpu_resident_gemma2.das", "test_gpu_resident_gemma3_1b.das", "test_gpu_resident_gemma3_4b.das", "test_gpu_resident_gemma4_12b_k.das", "test_gpu_resident_gemma4_12b_q8.das", "test_gpu_resident_gemma4_26b.das", "test_gpu_resident_gemma4_26b_k.das", "test_gpu_resident_gemma4_26b_mx4.das", "test_gpu_resident_gemma4_26b_host.das", "test_gpu_resident_moe_host_pinned.das", "test_gpu_resident_gemma4_31b.das", "test_gpu_resident_gemma4_e2b.das", "test_gpu_resident_gemma4_e4b.das", "test_gpu_resident_gptoss.das", "test_gpu_resident_hc.das", "test_gpu_resident_hc_micro.das", "test_parity_dump.das", "test_gpu_resident_continuation.das", "test_gpu_resident_long_window.das", "test_gpu_resident_hybrid.das", "test_gpu_resident_llama.das", "test_gpu_resident_cuda_llama.das", "test_gpu_resident_cuda_gemma.das", "test_gpu_resident_cuda_qwen2.das", "test_gpu_resident_cuda_codec.das", "test_gpu_resident_cuda_batch.das", "test_gpu_resident_cuda_qwen3.das", "test_gpu_resident_cuda_phi3.das", "test_gpu_resident_cuda_qwen35.das", "test_gpu_resident_cuda_mtp.das", "test_gpu_resident_cuda_moe.das", "test_gpu_resident_cuda_moe_host.das", "test_gpu_resident_cuda_gemma4.das", "test_gpu_resident_segments.das", "test_gpu_resident_moe.das", "test_gpu_resident_moe_host_rows.das", "test_gpu_resident_moe_formats.das", "test_gpu_resident_format_census.das", "test_gpu_resident_qwen2.das", "test_gpu_resident_regions.das", "test_gpu_resident_regions_e2b.das", "test_gpu_resident_regions_gptoss.das", "test_gpu_resident_regions_qwen3moe.das", "test_gpu_resident_regions_qwen35moe.das", "test_gpu_resident_regions_qwen2moe.das", "test_gpu_resident_regions_gemma4moe.das", "test_gpu_resident_regions_gemma2.das", "test_gpu_resident_regions_gemma3.das", "test_gpu_resident_regions_gemma4.das", "test_gpu_resident_regions_hybrid.das", "test_gpu_resident_regions_hybrid_k.das", "test_gpu_resident_regions_hybrid_iq3s.das", "test_gpu_resident_regions_hybrid_q3kxl.das", "test_gpu_resident_regions_llama_k.das", "test_gpu_resident_regions_llama3b_ctx32k.das", "test_gpu_resident_regions_gemma3_4b_ctx128k.das", "test_gpu_resident_regions_gemma4_e2b_ctx128k.das", "test_gpu_resident_regions_phi3.das", "test_gpu_resident_regions_qwen3.das", "test_gpu_resident_regions_q8kv.das", "test_gpu_resident_regions_tq4kv.das", "test_gpu_serving_declines.das", "test_gpu_shared_units.das", "test_gpu_slot_swap.das", "test_gpu_tier.das", "test_groupn.das",
                     "test_embeddings.das", "test_jobque_tripwire.das", "test_kernel_backend.das", "test_kgroup_repack.das", "test_kqformat.das", "test_kquant.das",
                     "test_kv_codec.das", "test_kv_paged.das", "test_kv_prefix.das", "test_metal_batched_row.das", "test_metal_format_census.das", "test_math_activations.das",
                     "test_math_elementwise.das", "test_matmul.das", "test_matmul_batch.das", "test_f32_batch_tile_perms.das",
                     "test_metal_float_a_gate.das", "test_metal_gemm.das", "test_metal_role_infer.das", "test_mtp.das",
-                    "test_mtp_gemma_drafter.das", "test_mtp_sampled_walk.das", "test_mtp_snapshot.das", "test_mtp_accept_walks.das", "test_sampling_landed.das", "test_mxfp4.das",
+                    "test_mtp_gemma_drafter.das", "test_dflash_drafter.das", "test_mtp_sampled_walk.das", "test_mtp_snapshot.das", "test_mtp_accept_walks.das", "test_sampling_landed.das", "test_mxfp4.das",
                     "test_par_indexed.das", "test_parity.das", "test_parity_cache.das", "test_parity_pregate.das",
                     "test_plane.das", "test_ple_check.das", "test_ple_modes.das", "test_prefill.das", "test_prefill_cpu_kernels.das",
                     "test_q8q8_family.das", "test_quant.das", "test_qwen4exp.das",
@@ -400,7 +412,7 @@ def area_image_arms(area : string) : string {
     } elif (area == "vision") {
         return "gemma4uv,gemma4v,gemma3v,gemma4e,tower"
     } elif (area == "llm") {
-        return "mechanics,smol,untied,metal,mx4,b32"
+        return "mechanics,smol,untied,metal,mx4,b32,mlx"
     } elif (area == "tts") {
         return "kitten"
     } elif (area == "translate") {
@@ -413,8 +425,10 @@ def area_image_arms(area : string) : string {
 //! reaches every area (the safe default for a new module until it gets a row)
 let MODULE_AREAS <- {
     "dasllama_tower" => "audio,vision,tts,translate",   // the TTS blocks, Pocket and StyleTTS2 call its row kernels; the Bergamot chain its GEMMs
+    "dasllama_tower_image" => "audio,vision",   // the audio and vision families mint and pick their GPU flavors through it
     "dasllama_metal_tower" => "audio,vision,tts",
     "dasllama_vulkan_tower" => "audio,vision,tts,translate",   // the Vulkan TTS and translation drivers ride the tower's classes
+    "dasllama_cuda_tower" => "audio,vision,tts",   // the GPU knobs fixture the audio and TTS cells require reads its knob
     "dasllama_tts_slab" => "audio,vision,tts",   // the Metal tower requires it for every seat
     "dasllama_vulkan_tts" => "tts",
     "dasllama_gpu_kernels_common" => "audio,vision,tts,translate,llm",   // the kernels both GPU homes stamp: the TTS chains', the depthwise rows and rope the audio and vision towers stamp, the Bergamot step's
@@ -437,8 +451,9 @@ let MODULE_AREAS <- {
     "dasllama_arch_mistral3" => "llm", "dasllama_arch_phi3" => "llm", "dasllama_arch_qwen2" => "llm",
     "dasllama_arch_qwen2moe" => "llm", "dasllama_arch_qwen3" => "llm", "dasllama_arch_qwen35" => "llm", "dasllama_arch_qwen4exp" => "llm",
     "dasllama_arch_qwen3moe" => "llm", "dasllama_attn_prefill" => "llm", "dasllama_batch" => "llm",
-    "dasllama_bpe" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
+    "dasllama_bpe" => "llm", "dasllama_safetensors" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
     "dasllama_kv_dtype" => "llm", "dasllama_metal_decode" => "llm", "dasllama_metal_mtp_gemma" => "llm",
+    "dasllama_dflash" => "llm", "dasllama_metal_dflash" => "llm",
     "dasllama_kv_codec" => "llm,audio",   // its f16 dot and axpy serve the parakeet decode
     "dasllama_metal_prefill" => "llm,tts,audio,vision,translate",   // its rope serves the Pocket codec transformer, its attention pair and FastConformer kernels the audio towers, its half convert the vision tower, its q8 GEMM the Bergamot chain
     "dasllama_moe" => "llm", "dasllama_mtp_gemma" => "llm", "dasllama_vulkan_mtp_gemma" => "llm", "dasllama_cuda_mtp_gemma" => "llm",
@@ -484,7 +499,7 @@ let MODULE_WITNESSES <- {
     "dasllama_arch_llama" => "test_gpu_resident_llama.das,test_gpu_resident_cuda_llama.das,test_gpu_resident_regions_llama_k.das,test_gpu_resident_codec_llama_k.das,test_forward.das,test_prefill.das",
     "dasllama_arch_qwen2" => "test_gpu_resident_qwen2.das,test_gpu_resident_cuda_qwen2.das,test_gpu_perop_kv_codec.das,test_gpu_perop_kv_codec_iq.das,test_gpu_resident_regions.das",
     "dasllama_arch_qwen3" => "test_gpu_resident_cuda_qwen3.das,test_gpu_resident_regions_qwen3.das,test_gpu_perop_kv_codec_k.das",
-    "dasllama_arch_qwen35" => "test_gpu_resident_hybrid.das,test_gpu_resident_continuation.das,test_gpu_resident_cuda_qwen35.das,test_gpu_resident_cuda_mtp.das,test_gpu_resident_regions_hybrid.das,test_gpu_resident_long_window.das,test_deltanet.das,test_mtp.das,test_vulkan_mint.das",
+    "dasllama_arch_qwen35" => "test_gpu_resident_hybrid.das,test_gpu_resident_continuation.das,test_gpu_resident_cuda_qwen35.das,test_gpu_resident_cuda_mtp.das,test_gpu_resident_regions_hybrid.das,test_gpu_resident_long_window.das,test_gpu_resident_moe_formats.das,test_deltanet.das,test_mtp.das,test_vulkan_mint.das",
     "dasllama_arch_qwen3moe" => "test_gpu_resident_regions_qwen3moe.das,test_gpu_resident_moe_formats.das,test_gpu_resident_format_census.das,test_gpu_resident_cuda_moe.das",
     "dasllama_arch_qwen2moe" => "test_gpu_resident_moe.das,test_gpu_resident_cuda_moe.das,test_gpu_resident_cuda_moe_host.das,test_gpu_resident_regions_qwen2moe.das,test_gpu_moe_shexp.das,test_gpu_resident_moe_host_rows.das,test_gpu_resident_moe_host_pinned.das",
     "dasllama_arch_qwen4exp" => "test_qwen4exp.das,test_gpu_resident_hc.das,test_gpu_resident_hc_micro.das",
@@ -497,6 +512,7 @@ let MODULE_WITNESSES <- {
     "dasllama_moe" => "test_gpu_resident_moe.das,test_gpu_resident_moe_formats.das,test_gpu_resident_cuda_moe.das,test_gpu_resident_gptoss.das,test_gpu_resident_gemma4_26b.das,test_gpu_moe_shexp.das,test_vulkan_dec_tail.das,test_vulkan_moe_cm2.das,test_vulkan_host_twin.das",
     "dasllama_mtp_gemma" => "test_mtp_gemma_drafter.das", "dasllama_vulkan_mtp_gemma" => "test_mtp_gemma_drafter.das",
     "dasllama_cuda_mtp_gemma" => "test_mtp_gemma_drafter.das",
+    "dasllama_dflash" => "test_dflash_drafter.das,test_mtp_accept_walks.das", "dasllama_metal_dflash" => "test_dflash_drafter.das",
     "dasllama_metal_decode" => METAL_WITNESSES, "dasllama_metal_prefill" => METAL_WITNESSES, "dasllama_metal_mtp_gemma" => METAL_WITNESSES,
     "dasllama_scheduler" => "test_scheduler.das",
     "dasllama_sampling" => "test_sampling.das,test_sampling_landed.das,test_constraint.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das",
@@ -507,6 +523,7 @@ let MODULE_WITNESSES <- {
     "dasllama_parity" => "test_parity.das,test_parity_pregate.das,test_parity_cache.das,test_parity_dump.das",
     "dasllama_bench" => "test_bench_rows.das,test_served_bench.das",
     "dasllama_tokenizer" => TOKENIZER_WITNESSES, "dasllama_bpe" => TOKENIZER_WITNESSES, "dasllama_spm" => TOKENIZER_WITNESSES,
+    "dasllama_safetensors" => "test_safetensors.das,test_mlx_snapshot.das,test_mlx_qwen4exp.das,test_tokenizer.das",
     "dasllama_pretok" => TOKENIZER_WITNESSES, "dasllama_unicode" => TOKENIZER_WITNESSES,
     "dasllama_chat" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das",
     "dasllama_tools" => "test_chat.das,test_tool_formats.das,test_think_split.das,test_scheduler.das",
@@ -752,27 +769,36 @@ def shard_files(files : array<string>; shard : string) : tuple<kept : array<stri
 // Non-private: test_run_summary.das gates it.
 def log_summary(log_path : string) : string {
     var summary = ""
-    fopen(log_path, "rb") $(f) {
-        if (f != null) {
-            let text = fread(f)
-            peek_data(text) $(bytes) {
-                let n = length(bytes)
-                var at = 0
-                var line_start = 0
-                while (at <= n) {   // at == n closes the final line even when no newline does
-                    if (at == n || bytes[at] == uint8('\n')) {
-                        let line = slice(bytes, line_start, at)
-                        if (find(line, " tests, ") >= 0) {
-                            summary = clone_string(line)
-                        }
-                        line_start = at + 1
-                    }
-                    at++
-                }
-            }
+    for (line in non_empty_lines(fread(log_path))) {
+        if (find(line, " tests, ") >= 0) {
+            summary = clone_string(line)
         }
     }
     return summary
+}
+
+//! the PASS and FAIL file sets of a dastest log, by base name - a tty color code may sit ahead of the word - and
+//! whether the together root itself failed (its compile, its simulate, its refusal): then every FAIL is the root's,
+//! not a file's
+def log_verdicts(log_path : string) : tuple<passed : array<string>; failed : array<string>; root_failed : bool> {
+    var passed, failed : array<string>
+    var root_failed = false
+    for (line in non_empty_lines(fread(log_path))) {
+        root_failed ||= find(line, "the together root") >= 0 || find(line, "] together: ") >= 0
+        for (word in ["PASS ", "FAIL "]) {
+            // a per-test line reads `--- PASS 'name'`: only a line start or a color code may sit ahead of a verdict
+            let p = find(line, word)
+            continue if (p < 0 || p > 8 || (p > 0 && !(line |> starts_with("\x1b"))))
+            var inscope words <- split(line, " ")
+            continue if (length(words) < 2)
+            if (word == "PASS ") {
+                passed |> push(base_name(words[1]))
+            } else {
+                failed |> push(base_name(words[1]))
+            }
+        }
+    }
+    return <- (passed <- passed, failed <- failed, root_failed = root_failed)
 }
 
 // CPU_PREFILL: the suites' CPU truth halves and parity controls prefill on the CPU by intent.
@@ -1053,12 +1079,15 @@ def private run_files(cfg : RunArgs; files : array<string>; image_arms : string;
     to_log(LOG_INFO, empty(cache_dir) ? "CACHE none - the binary could not be stat'd, every child parses the engine\n" : "CACHE {cache_dir}\n")
     var tally : RunTally
     for (rep in range(reps)) {
-        for (file in files) {
-            let tag = base_name(file)
+        let rep_tag = reps > 1 ? " rep {rep + 1}/{reps}" : ""
+        var inscope retry : array<string>
+        for (chunk in child_chunks(files, max(cfg.batch, 1), area_run)) {
+            let n = length(chunk)
+            let tag = n == 1 ? base_name(chunk[0]) : "{base_name(chunk[0])}+{n - 1}"
             let log_path = path_join(tmp, "dasllama_run_{tag}_{rep}_{ref_time_ticks()}.log")
             let file_envs = (area_run && tag == "test_model_image.das") ? image_envs : envs
-            let cmd = "{file_envs}\"{das_exe}\" -jit -module-cache {MODULE_CACHE} dastest/dastest.das -- --test \"{file}\" --timeout {tmo}{cache_flag} > \"{log_path}\" 2>&1"
-            let rep_tag = reps > 1 ? " rep {rep + 1}/{reps}" : ""
+            let file_args = n == 1 ? " --test \"{chunk[0]}\"" : join([for (f in chunk); " --together \"{f}\""], "")
+            let cmd = "{file_envs}\"{das_exe}\" -jit -module-cache {MODULE_CACHE} dastest/dastest.das --{file_args} --timeout {tmo * n}{cache_flag} > \"{log_path}\" 2>&1"
             to_log(LOG_INFO, "START {tag}{rep_tag}: {cmd}\n")
             let t0 = ref_time_ticks()
             let rc = unsafe(popen(cmd) $(f) {
@@ -1069,13 +1098,73 @@ def private run_files(cfg : RunArgs; files : array<string>; image_arms : string;
             let verdict = !empty(summary) ? summary : "no dastest summary - the run died early (read the log)"
             to_log(rc == 0 ? LOG_INFO : LOG_ERROR, "DONE {tag}: exit={rc} {verdict} elapsed={secs}s log={log_path}\n")
             tally.skipped += skipped_cells(summary)
-            if (rc != 0) {
+            continue if (rc == 0)
+            if (n == 1) {
                 tally.failures++
                 tally.failed_tags |> push(tag)
+                continue
             }
+            let verdicts <- log_verdicts(log_path)
+            if (verdicts.root_failed) {
+                // the root failed to compile or to simulate, or refused the list: no file ran, every file reruns alone
+                to_log(LOG_WARNING, "RETRY {tag}: the batch's root failed - its {n} files run one child each\n")
+                retry |> push_from(chunk)
+                continue
+            }
+            tally.failures += length(verdicts.failed)
+            tally.failed_tags |> push_from(verdicts.failed)
+            if (empty(verdicts.failed) && length(verdicts.passed) == n) {
+                // every file passed and the child still exited red - a crash at its shutdown: the batch's own red
+                tally.failures++
+                tally.failed_tags |> push("{tag} (exit {rc} after every verdict)")
+            }
+            for (f in chunk) {
+                let b = base_name(f)
+                if (find_index(verdicts.passed, b) < 0 && find_index(verdicts.failed, b) < 0) {
+                    to_log(LOG_WARNING, "RETRY {b}: the batch {tag} ended without its verdict - it runs alone\n")
+                    retry |> push(f)
+                }
+            }
+        }
+        if (!empty(retry)) {
+            var single := cfg
+            single.batch = 1
+            single.nreps = 1
+            tally += run_files(single, retry, image_arms, area_run)
         }
     }
     return <- tally
+}
+
+def operator +=(var a : RunTally; b : RunTally) {
+    a.failures += b.failures
+    a.skipped += b.skipped
+    a.failed_tags |> push_from(b.failed_tags)
+}
+
+//! `per` files a child, in order; alone: an area run's image file, and a cant_/failed_/invalid_ file (a root requiring it fails whole)
+def child_chunks(files : array<string>; per : int; area_run : bool) : array<array<string>> {
+    var chunks : array<array<string>>
+    chunks |> reserve(length(files) / max(per, 1) + 1)
+    var cur : array<string>
+    for (f in files) {
+        let b = base_name(f)
+        let alone = (area_run && b == "test_model_image.das") || is_expected_failure_test(f)
+        if (alone && !empty(cur)) {
+            chunks |> emplace(cur)
+        }
+        if (empty(cur)) {
+            cur |> reserve(per)
+        }
+        cur |> push(f)
+        if (alone || length(cur) >= per) {
+            chunks |> emplace(cur)
+        }
+    }
+    if (!empty(cur)) {
+        chunks |> emplace(cur)
+    }
+    return <- chunks
 }
 
 //! the run tells the next step itself: what ran, what a missing model skipped, what is still owed

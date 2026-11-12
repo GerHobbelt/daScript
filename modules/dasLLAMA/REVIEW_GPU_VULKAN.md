@@ -18,9 +18,9 @@ pointer into CPU memory) a later dispatch reads, puts every piece of state the f
 and every such cached set or address, where the model drop clears it, in the same change: in
 `vk_drop_model_state`'s sweep, or in a listener registered through `register_vk_drop_hook`
 (`dasllama/dasllama_vulkan_common.das`).** To clear is
-to zero the state or leave it unreachable to every later read. A `make_device_buf` result and any
-field of `RDec` - the resident decode driver's state struct - are swept already, a `*_ready` latch
-and a profiler accumulator are not; pipelines are device-lifetime state that survives the drop.
+to zero the state or leave it unreachable to every later read. The sweep frees a `make_device_buf`
+result and clears `RDec` (the resident decode driver's state), but not a driver's own handle to
+such a buffer, a `*_ready` latch or a profiler accumulator; pipelines survive the drop.
 
 **A diff that adds to `dasllama/dasllama_vulkan_classes.das` a host-side ensure/set/enc pick
 ladder over a family's class stamps - the stamps of one `[vk_dispatch]` class template, picked by a
@@ -67,8 +67,8 @@ is reachable other than through a hook `install_vk_moe_hooks` installs, makes th
 false.** `vk_moe_init` reads no knob, so a caller that skips the test serves on a box whose
 `DASLLAMA_GPU` says no.
 
-**A serving hook - a hook slot the CPU chain calls to hand work to the GPU - that keeps a
-`VkDeclineCounter` counts a decline on a false `gpu_want_arms_tier()` under its decline enum's
+**A serving hook - a hook slot the CPU chain calls to hand work to the GPU - in a Vulkan driver
+file (`dasllama/dasllama_vulkan_*.das`) that keeps a `VkDeclineCounter` counts a decline on a false `gpu_want_arms_tier()` under its decline enum's
 `device` member, with `VK_DECLINE_WORDS_DEVICE` as the reason text.**
 
 **A diff that changes what a device limit decides for the tier - which path serves, how much it

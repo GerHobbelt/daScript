@@ -10,7 +10,7 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
 **This list is closed; a new asymmetry lands with its entry here** - one of the CUDA home alone (the int8 MMQ
 prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin) in `ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-asymmetries`:
 
-- **The whisper-class block-hook pin is Vulkan-only** (`set_vulkan_audio_blocks`: the block hooks pinned off while the conv stem still serves, the stem-flush and lifetime cells' seat; the Metal tower serves stem and blocks as one chain, nothing to pin apart).
+- **The chunked deltanet scan is the discrete homes' alone** (`dn_scan_chunk_cls`, `DASLLAMA_DN_CHUNK`: the window's recurrent state advanced once a sixteen-token chunk on the cooperative tiles). Metal's window walks a token at a time over half rows (`#prefill-dn-scan` in `ARCHITECTURE_GPU_PREFILL_WINDOW.md`): a chunked body on the 8 x 8 simdgroup matrices - correct to 1e-7 of the sequential rule - raced 1.64 ms a layer against the walk's 0.97 at the 35B's 2048-row window and read pp512 4% and pp2048 5% under it on Qwen3.5-35B-A3B; a chunk's fixed cost (seven barriers, the gates, the o rows) alone is 0.4 ms.
 - **`metal_tower_mel_encodes` is Metal's mel counter, a function of its own**: it rises once a mel the device mel seat served (`register_whisper_mel_gpu`), the qwen3a mel and the chat towers' chunked mel alike. Vulkan counts the same seat as the `mels` field of `vulkan_tower_stats()`, where Metal's `metal_tower_stats()` carries no mel field. The caller outside the backend is `test_log_mel_chunks_gpu` (`tests/test_audio.das`).
 - **The streaming lane mint and the trimmed lane are Vulkan-only** (`vulkan_mint_begin` / `vulkan_mint_end`, the lever
   `set_vulkan_trim` / `vulkan_trim` with its `restore_vulkan_trim` form): the Vulkan lane carries a device twin the GPU
@@ -124,7 +124,7 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin) in `ARCHITECTU
   Vulkan's N-row token command records once and resubmits, so it has no encode to move.
 - **The K-quant rows sites' half-x rail is Metal-only** (`DASLLAMA_METAL_KQ_HALF`, `set_metal_kq_half`): under a
   `kq_rows_half_<fmt>` crown the decode's two-to-eight-row K-quant sites read x as the f16 twin the row producer stores
-  beside it (`ARCHITECTURE_GPU_MTP_DECODE.md#kq-rows-crown`), and the knob keeps the f32 forms for an A/B; Vulkan's rows
+  beside it (`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown`), and the knob keeps the f32 forms for an A/B; Vulkan's rows
   sites read f32 x alone.
 - **The short window's split-K lever is Metal-only** (`DASLLAMA_METAL_SPLIT_K`, `set_metal_prefill_split_k`): `0` keeps every
   prefill tile whole - the split sums a tile's K in another f32 order, so the window's numerics move with it
@@ -144,6 +144,13 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin) in `ARCHITECTU
   command buffer, which leaves no per-kernel split, so under the asr_prof rail the lever replays the rotary form's head
   restrides and slab trio after the readback (`ARCHITECTURE_GPU_TOWER_FC.md#tower-fc-rotary`); the Vulkan chain
   carries no replay.
+- **The narrow whisper decoder's CPU step is Metal's alone** (`DASLLAMA_METAL_WDEC_SMALL_CPU`,
+  `set_metal_wdec_small_cpu`): a Metal image of a decoder under the width rule bakes its step onto the CPU beside the
+  device cross-KV, its lane folding `-cstep` (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-step-cpu`); the Vulkan
+  decoder's step serves on the device at every width it serves, so Vulkan registers no width rule.
+- **Whisper's Vulkan flavor is the q8 lane alone**: the Vulkan tower serves a q8 encoder only, so the `whisper-f32-q8` lane
+  (the f32 encoder beside the q8 decoder) loads its CPU image on a Vulkan box, the whole lane on the CPU, where Metal's
+  tower serves the f32 encoder and flavors that lane (`ARCHITECTURE_IMAGE_GPU_PLANES.md#tower-dev-block`).
 - **The tower's decline stand-ins are Metal-only setters** (`set_metal_take_max_probe_`: the device's largest
   buffer under the pooled scratch takes, the seam of the tower's `memory` decline and the translation driver's
   `device` decline; `set_metal_vad_lanes_probe_`: the VAD recurrence pipeline's thread cap, the `device` decline's
@@ -254,3 +261,36 @@ prefill, the FP4 expert rung, the nv4 nibble decode, the MMQ pin) in `ARCHITECTU
   cm2 expert chain (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-expert-chain`), the KHR tile
   (`ARCHITECTURE_GPU_SHARED_GEMM.md#khr-mm-kq-tile`) or, on a device with neither, the Q8-fed chain's batch tiles
   (`ARCHITECTURE_GPU_VULKAN_MOE.md#vk-moe-q8-chain`) - and has no tile-per-expert form to route away from.
+- **An nv4 expert stack under a per-expert `.scale` serves on the discrete homes alone**
+  (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale`): Vulkan and CUDA fold the factor off the word the gather writes
+  into each slice's device scale rows; the Metal routed block binds the compact scale row, which carries no word for it,
+  so `moe_fmts_unserved` and `shexp_fmts_unserved` decline such a stack by layer, site and member and the CPU serves the
+  call (`followup_general.md` row 246 (3) is the Metal gap).
+- **The single row's form levers are Metal-only** (`DASLLAMA_METAL_B32_WIDE` / `set_metal_b32_wide`,
+  `DASLLAMA_METAL_B32_MOE_WIDE` / `set_metal_b32_moe_wide`, `DASLLAMA_METAL_B32_GLU` / `set_metal_b32_glu`,
+  `ARCHITECTURE_GPU_QUANT_PLANES.md#metal-b32-wide-gemv`, `#metal-b32-glu`; `DASLLAMA_METAL_KQ_FAT` / `set_metal_kq_fat`,
+  `ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain`): each picks between one-row forms the Metal decode carries side by side
+  and that round apart - the per-32 wide form folds a block's scale once where the K-split form folds every quad, the fused
+  gate|up stores `act(gate) * up` with no panel between, the fat chain's prologue norms hold its rows within 1.2e-3 of the
+  plain chain's; the discrete homes' one-row GEMVs carry one form a format (Vulkan's fused tail its own pin, `DASLLAMA_VK_FUSE`).
+- **The affine members' fused levers are Metal-only** (`DASLLAMA_METAL_HC_FUSED_AFF`, `DASLLAMA_METAL_MOE_AFF_PAIR`): the
+  one-row hyper-connection mixer's fused pair and the routed fused pair over mlx4b / mlx8b stacks, each against its staged
+  chain in another sum order; the discrete homes stamp no affine member (`ARCHITECTURE_ENGINE_FORMATS_MLX.md`), so they serve none.
+- **The five-to-eight-row forms' levers are Metal-only** (`DASLLAMA_METAL_ROWS_MM8`, `DASLLAMA_METAL_ROWS_MT`,
+  `DASLLAMA_METAL_HC_MIX8`, `DASLLAMA_METAL_MOE_UNION`; `ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#rows8-matrix-unit`,
+  `ARCHITECTURE_GPU_MTP_DECODE_HC.md#metal-hc-mix8`, `ARCHITECTURE_GPU_MTP_DECODE.md#moe-union`): the verify's and the batch
+  step's rows take the eight-row tensor stamps, the matrix-unit form with exact-half codes and an fp32 scale, the four-dispatch
+  mixer, or - bit for bit the fused pair - the rows' expert union, each over the row forms it would replace; the discrete
+  homes' N-row commands carry one form a site, so there is no twin to pick.
+- **The block drafter's device arm and its levers are Metal-only** (`set_dflash_device`, `register_dflash_device`'s one
+  registrant; `DASLLAMA_METAL_DFLASH_SELECT` / `set_metal_dflash_select`, `DASLLAMA_METAL_DFLASH_SOFT_PICK` /
+  `set_metal_dflash_soft_pick`, `DASLLAMA_METAL_DFLASH_ACCEPT` / `set_metal_dflash_accept`, `DASLLAMA_METAL_VERIFY_AHEAD` /
+  `set_metal_verify_ahead`; `ARCHITECTURE_GPU_MTP_ACCEPT.md#dflash-sampled-drafts`, `ARCHITECTURE_GPU_MTP_ROUND.md#verify-ahead`):
+  the pass, its top-k selector, a sampled round's draw off the stream's rng and the greedy accept run on the device, and the verify
+  is encoded behind the pass; the discrete homes register no device arm, so their drafter's pass, selection and accept run on the CPU.
+- **The speculative rollback's buffer levers are Metal-only** (`DASLLAMA_METAL_REPLAY_UNWAITED` / `set_metal_replay_unwaited`,
+  `DASLLAMA_METAL_REPLAY_TAPE` / `set_metal_replay_tape`, `DASLLAMA_METAL_COMMIT_ONE` / `set_metal_commit_one`;
+  `ARCHITECTURE_GPU_MTP_DECODE.md#mtp-replay-form`, `ARCHITECTURE_GPU_MTP_ROUND.md#commit-one`): a rejected Metal round replays
+  its recurrent layers off the verify's tape, so the replay can read the tape in place and queue unwaited and an n-gram commit
+  can fold into the buffers it follows; the discrete homes' verify copies each row's state into rollback rows
+  (`ARCHITECTURE_GPU_VULKAN_MTP.md#resident-verify-rollback`) and replays nothing.

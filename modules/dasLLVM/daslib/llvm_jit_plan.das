@@ -31,8 +31,8 @@ require jit
 // invalidates cached DLLs (e.g. edits to llvm_jit.das, llvm_macro.das, llvm_jit_common.das,
 // runtime helper ABI, default target triple). Cache filenames fold this in, so a bump
 // makes every previously written DLL miss the cache on the next run and get GC'd.
-// Current entry: the row-major K-quant kernels' pair form.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xA3ul
+// Current entry: module-cache dependencies carry a FileAccess flag.
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0xA5ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -386,7 +386,7 @@ def public jit_log_report(funcs : array<FunctionPtr>; recompiled : bool; opt_lev
 
 // Check if a function is a late-bound dasbind function (null builtin address, resolvable at runtime)
 def public is_dasbind_late(func : Function?) : bool {
-    if (func == null || !func.flags.builtIn || func._module.name != "dasbind") return false
+    if (func == null || !func.flags.builtIn) return false
     var hit = false
     peek(func.name) $(s) {
         hit = starts_with(s, "__dasbind__")

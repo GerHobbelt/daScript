@@ -23,6 +23,7 @@ namespace das
 {
     struct AstSerializer;
     class Visitor;
+    class ConstVisitor;
 
     class Function;
     typedef Function * FunctionPtr;
@@ -616,6 +617,7 @@ namespace das
         virtual ~Expression() {}
         friend DAS_API StringWriter& operator<< (StringWriter& stream, const Expression & func);
         virtual ExpressionPtr visit(Visitor & /*vis*/ )  { DAS_ASSERT(0); return this; };
+        virtual void visit ( ConstVisitor & vis ) const;
         virtual ExpressionPtr clone( ExpressionPtr expr = nullptr ) const;
         static ExpressionPtr autoDereference ( ExpressionPtr expr );
         virtual void markNoDiscard() { }
@@ -764,6 +766,7 @@ namespace das
             return cexpr;
         }
         virtual ExpressionPtr visit(Visitor & vis) override;
+        virtual void visit ( ConstVisitor & vis ) const override;
         TT getValue() const { return cast<TT>::to(value); }
     };
 
@@ -872,7 +875,6 @@ namespace das
         int32_t             totalGenLabel = 0;
         LineInfo            at, atDecl;
         Module *            module = nullptr;
-        AstFuncLookup       lookup;
         das_set<Function *>     useFunctions;
         das_set<Variable *>     useGlobalVariables;
         Structure *         classParent = nullptr;
@@ -1018,6 +1020,8 @@ namespace das
     class DAS_API BuiltInFunction : public Function {
     public:
         BuiltInFunction ( const char *fn, const char * fnCpp );
+        bool        noFolding = false;
+        FunctionPtr noFold () { noFolding = true; return this; }
         virtual string getAotBasicName() const override {
             return cppName.empty() ? name : cppName;
         }
@@ -1131,6 +1135,7 @@ namespace das
     public:
         Module ( const string & n = "" );
         void promoteToBuiltin(const FileAccessPtr & access, const string & requireName = string());
+        void freeze();
         virtual ~Module();
         virtual void addPrerequisits ( ModuleLibrary & ) const {}
         virtual ModuleAotType aotRequire ( TextWriter & ) const { return ModuleAotType::no_aot; }
@@ -1227,6 +1232,7 @@ namespace das
         }
     public:
         smart_ptr<Context>                          macroContext;
+        bool                                        frozen = false;
         safebox<TypeDecl, TypeDeclPtr>                           aliasTypes;
         das_insert_only_hash_map<uint64_t, Annotation *>    handleTypes;
         safebox<Structure, StructurePtr>             structures;
@@ -1603,7 +1609,7 @@ namespace das
         Module * addModule ( const string & name );
         void finalizeAnnotations();
         bool patchAnnotations();
-        bool patchInline();     // [inline] splicing; runs in the patch slot, returns true when the AST changed
+        bool patchInline();
         void fixupAnnotations();
         void normalizeOptionTypes ();
         bool relocatePotentiallyUninitialized(TextWriter & logs);
@@ -1709,6 +1715,8 @@ namespace das
         __forceinline int32_t indexOf ( const Variable * var ) const { auto it = variableIndices.find(var); return it != variableIndices.end() ? it->second : -1; }
         __forceinline void setIndex ( const Function * fn, int32_t index ) { functionIndices[fn] = index; }
         __forceinline void setIndex ( const Variable * var, int32_t index ) { variableIndices[var] = index; }
+        das_hash_map<const Function *, AstFuncLookup> functionLookups;
+        AstFuncLookup & functionLookup ( const Function * fn );
         das_hash_set<const Function *>          jitSelected;
         __forceinline bool isJitSelected ( const Function * fn ) const { return jitSelected.find(fn) != jitSelected.end(); }
         __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected ) jitSelected.insert(fn); else jitSelected.erase(fn); }
@@ -1743,11 +1751,12 @@ namespace das
         CodeOfPolicies              policies;
         vector<tuple<Module *,string,string,bool,LineInfo>> allRequireDecl;
         das_hash_map<uint64_t,TypeDecl *> astTypeInfo;
-        // compile-time inputs a macro pinned via add_module_cache_dependency: (path, byte size,
-        // content hash) - a file, or a virtual `env:NAME` / `arg:--flag` input. The module cache
-        // stores and re-validates them, so a changed input invalidates the cached record instead
-        // of serving what a compile folded from the old value.
-        vector<tuple<string,int64_t,uint64_t>> moduleCacheDependencies;
+        // compile-time inputs: (path, byte size, content hash, is source).
+        // True marks textual includes read through the compile's FileAccess;
+        // false marks file and virtual inputs a compile-time consumer pins.
+        // The module cache stores and re-validates them, so a changed input
+        // invalidates the cached record instead of serving old folded values.
+        vector<tuple<string,int64_t,uint64_t,bool>> moduleCacheDependencies;
         UpdateAliasMapCallback      updateAliasMapCallback;
         bool                        accessFlagsValid = false;
     };
@@ -1777,9 +1786,15 @@ namespace das
     DAS_CC_API ProgramPtr parseDaScriptWithPrerequisits ( const string & fileName, const FileAccessPtr & access,
         TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies policies = CodeOfPolicies() );
 
+    struct ModuleCacheStream {
+        AstSerializer * read = nullptr;
+        AstSerializer * write = nullptr;
+    };
+
     // this one collectes dependencies and compiles with modules
     DAS_CC_API ProgramPtr compileDaScript ( const string & fileName, const FileAccessPtr & access,
-        TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies policies = CodeOfPolicies() );
+        TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies policies = CodeOfPolicies(),
+        ModuleCacheStream stream = ModuleCacheStream() );
     DAS_CC_API ProgramPtr compileDaScriptSerialize ( const string & fileName, const FileAccessPtr & access,
         TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies policies = CodeOfPolicies() );
     // src/ast/ARCHITECTURE_BUILT.md#built-programs
@@ -1873,8 +1888,6 @@ namespace das
         const char *    g_compilingFileName = nullptr;
         const char *    g_compilingModuleName = nullptr;
         int64_t         macroTimeTicks = 0;
-        AstSerializer * serializer_read = nullptr;
-        AstSerializer * serializer_write = nullptr;
 
         vector<DynamicModuleInfo> *g_dyn_modules_resolve = nullptr;
         inline static DAS_THREAD_LOCAL(DebugAgentInstance *) g_threadLocalDebugAgent;

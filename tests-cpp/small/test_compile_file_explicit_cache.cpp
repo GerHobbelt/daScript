@@ -47,29 +47,6 @@ struct ExplicitCacheFixture {
     }
 };
 
-struct OuterSerializers {
-    daScriptEnvironment & env = *daScriptEnvironment::getBound();
-    AstSerializer * read = env.serializer_read;
-    AstSerializer * write = env.serializer_write;
-    SerializationStorageVector readStorage, writeStorage;
-    AstSerializer reader { &readStorage, false };
-    AstSerializer writer { &writeStorage, true };
-    OuterSerializers () {
-        env.serializer_read = &reader;
-        env.serializer_write = &writer;
-    }
-    ~OuterSerializers () {
-        env.serializer_read = read;
-        env.serializer_write = write;
-    }
-    void check () {
-        CHECK(env.serializer_read == &reader);
-        CHECK(env.serializer_write == &writer);
-        CHECK(readStorage.buffer.empty());
-        CHECK(writeStorage.buffer.empty());
-    }
-};
-
 struct ThrowingFileAccess : FsFileAccess {
     FileInfo * getNewFileInfo ( const string & ) override {
         throw std::runtime_error("explicit cache compile failure");
@@ -126,11 +103,10 @@ FileInfo * checkLocation ( const ProgramPtr & program,
 
 }
 
-TEST_CASE("explicit compile_file cache restores outer serializer slots") {
+TEST_CASE("explicit compile_file cache: verdicts, failed writes and nested compiles") {
     ExplicitCacheFixture fixture;
     auto file = getDasRoot() + "/tests-cpp/small/test_env_serializer.das";
     auto cache = fixture.dir + "/cache.bin";
-    OuterSerializers outer;
     ModuleGroup group;
     auto access = make_smart<FsFileAccess>();
     bool called = false;
@@ -138,16 +114,15 @@ TEST_CASE("explicit compile_file cache restores outer serializer slots") {
         called = true;
         REQUIRE_MESSAGE(ok, issues);
         REQUIRE(program != nullptr);
-        outer.check();
     };
-    SUBCASE("empty explicit path hides the outer streams") {
+    SUBCASE("an empty explicit path caches nothing") {
         CHECK(fixture.compile(file, "", access, group, callback) == "none");
     }
     SUBCASE("a null file access uses the filesystem") {
         CHECK(fixture.compile(file, cache, nullptr, group,
             callback) == "none");
     }
-    SUBCASE("cold and warm explicit paths restore both slots") {
+    SUBCASE("cold and warm explicit paths") {
         CHECK(fixture.compile(file, cache, access, group, callback) == "none");
         ModuleGroup warmGroup;
         CHECK(fixture.compile(file, cache, make_smart<FsFileAccess>(),
@@ -170,10 +145,9 @@ TEST_CASE("explicit compile_file cache restores outer serializer slots") {
                 CHECK(ok);
                 CHECK(issues.find("ser: cannot write '") != string::npos);
                 CHECK(issues.find(blocked) != string::npos);
-                outer.check();
             });
     }
-    SUBCASE("nested compilation failure restores before its callback") {
+    SUBCASE("a nested compilation failure reaches its own callback") {
         fixture.compile(file, cache, access, group,
             [&](bool ok, ProgramPtr, const string issues) {
                 REQUIRE_MESSAGE(ok, issues);
@@ -182,29 +156,25 @@ TEST_CASE("explicit compile_file cache restores outer serializer slots") {
                     [&](bool nestedOk, ProgramPtr, const string) {
                         called = true;
                         CHECK_FALSE(nestedOk);
-                        outer.check();
                     });
-                outer.check();
             });
     }
-    SUBCASE("a callback exception leaves the outer slots installed") {
-        auto boundProgram = outer.env.g_Program;
+    SUBCASE("a callback exception escapes the compile") {
+        auto boundProgram = daScriptEnvironment::getBound()->g_Program;
         CHECK_THROWS_AS(fixture.compile(file, cache, access, group,
             [&](bool ok, ProgramPtr, const string issues) {
                 REQUIRE_MESSAGE(ok, issues);
                 called = true;
-                outer.check();
                 throw std::runtime_error("explicit callback failure");
             }), std::runtime_error);
-        outer.env.g_Program = boundProgram;
+        daScriptEnvironment::getBound()->g_Program = boundProgram;
     }
-    SUBCASE("an escaped compile exception restores both slots") {
+    SUBCASE("an escaped compile exception") {
         auto throwing = make_smart<ThrowingFileAccess>();
         CHECK_THROWS_AS(fixture.compile(file, cache, throwing, group,
             callback), std::runtime_error);
         called = true;
     }
-    outer.check();
     CHECK(called);
 }
 
@@ -271,6 +241,79 @@ TEST_CASE("explicit compile_file cache retains restored source locations") {
     auto result = context.evalWithCatch(test, nullptr);
     CHECK(context.getException() == nullptr);
     CHECK(cast<int32_t>::to(result) == 7);
+}
+
+TEST_CASE("explicit compile_file cache stamps virtual includes") {
+    ExplicitCacheFixture fixture;
+    auto file = fixture.dir + "/root.das";
+    auto included = fixture.dir + "/body.inc";
+    auto cache = fixture.dir + "/cache.bin";
+    const char * body = "[export] def probe() : int { return 1111 }\n";
+    int expected = 1111;
+    bool present = true;
+    bool pinSameName = false;
+    auto makeAccess = [&]() {
+        auto access = make_smart<FsFileAccess>();
+        static const char source[] = "options gen2\ninclude body.inc\n";
+        access->setFileInfo(file, make_unique<TextFileInfo>(
+            const_cast<char *>(source), uint32_t(sizeof(source) - 1), false));
+        if ( present ) {
+            access->setFileInfo(included, make_unique<TextFileInfo>(
+                const_cast<char *>(body), uint32_t(strlen(body)), false));
+        }
+        return access;
+    };
+    auto compile = [&]() {
+        ModuleGroup group;
+        bool called = false;
+        auto verdict = fixture.compile(file, cache, makeAccess(), group,
+            [&](bool ok, ProgramPtr program, const string issues) {
+                called = true;
+                if ( !present ) {
+                    CHECK_FALSE(ok);
+                    return;
+                }
+                REQUIRE_MESSAGE(ok, issues);
+                TextPrinter logs;
+                Context context(program->getContextStackSize());
+                REQUIRE(program->simulate(context, logs));
+                auto probe = context.findFunction("probe");
+                REQUIRE(probe != nullptr);
+                auto result = context.evalWithCatch(probe, nullptr);
+                CHECK(context.getException() == nullptr);
+                CHECK(cast<int32_t>::to(result) == expected);
+                if ( pinSameName ) {
+                    pinModuleCacheDependency(program.get(), included);
+                    pinModuleCacheDependency(program.get(), included);
+                    size_t count = 0;
+                    for ( auto & dep : program->moduleCacheDependencies ) {
+                        if ( get<0>(dep) == included ) ++count;
+                    }
+                    CHECK(count == 2);
+                }
+            });
+        CHECK(called);
+        return verdict;
+    };
+    CHECK(compile() == "none");
+    CHECK(compile() == "clean");
+    SUBCASE("same-size include edits invalidate the record") {
+        body = "[export] def probe() : int { return 2222 }\n";
+        expected = 2222;
+        CHECK(compile() == "fallback");
+        CHECK(compile() == "clean");
+    }
+    SUBCASE("unchanged include bytes keep serving") {
+        CHECK(compile() == "clean");
+    }
+    SUBCASE("macro inputs keep a separate entry with the same name") {
+        pinSameName = true;
+        CHECK(compile() == "clean");
+    }
+    SUBCASE("missing include bytes reject the record") {
+        present = false;
+        CHECK(compile() == "fallback");
+    }
 }
 
 #else

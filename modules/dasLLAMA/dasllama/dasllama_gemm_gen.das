@@ -109,6 +109,8 @@ struct private TilePerm {
     pf : int = 0          // software prefetch distance in bytes along the gemv's weight stream (0 = none):
                           // one llvm.prefetch per weight line, pf bytes ahead - memory-level parallelism at
                           // many lanes, where the hardware prefetcher alone leaves DRAM bandwidth unused
+    accs : int = 0        // the row-major block loop's accumulator sets abreast (0 = the shipped pick: four in the
+                          // GEMV, two in the x64 tile, one in the NEON tile); the tile takes at most two
 }
 
 def private parse_perm(gc : LlvmCodeCtx) : TilePerm {
@@ -133,6 +135,8 @@ def private parse_perm(gc : LlvmCodeCtx) : TilePerm {
     if (lv is tInt) { p.latch = lv as tInt }
     let grv = find_arg(gc.ann.arguments, "grid")
     if (grv is tString) { p.grid = grv as tString }
+    let av = find_arg(gc.ann.arguments, "accs")
+    if (av is tInt) { p.accs = av as tInt }
     let pfv = find_arg(gc.ann.arguments, "pf")
     if (pfv is tInt) { p.pf = pfv as tInt }
     return p
@@ -308,6 +312,7 @@ struct private TileEmit {
     rm_wg : LLVMOpaqueValue? [4]        // the row-lane form: the rows' quant plane bases (row i of the vector)
     rm_sg : LLVMOpaqueValue? [4]        // ... and their scale plane bases
     rm_rpv : int                        // ... rows a vector (2 at width 256, 4 at 512; 0 = the form is off)
+    rm_acc_sets : int                   // the perm's accumulator sets abreast in the row-major block loop (0 = the shipped pick)
     sign_code_pm1_g : LLVMOpaqueValue?   // the row-group grid decode: ksigns code -> eight +-1 bytes, [128 x i64], parity bit folded in
     gridRows : bool                      // set while the row-group grid decode emits: the column dword read (a panel-form win) reverts to byte loads
     vbmi : bool                          // grid = "vbmi": the grid gemv decodes through the VBMI symbol lattice (row form)
@@ -354,7 +359,9 @@ struct private TileEmit {
     q40 : bool                           // with iq4nl32: q4032's linear q - 8 code over the same planes
     q5032 : bool                         // block emitter: q51's nibble+qh planes re-centred to q - 16 under
                                          // one f16 d a block (the signed lattice, no min term)
-    kq : int                             // the gemm_schema kq id (0 = not kq): the
+    mlxBits : int
+    mlxBf16 : bool
+    kq : int                           // the gemm_schema kq id (0 = not kq): the
                                          // block unit is a 256-weight superblock over the grp<mr>
                                          // kq planes; dots run unsigned-q (kq_dot_lane)
     kqBytes : bool                       // kq weights are a BYTE-EXPANDED panel (the tile's
@@ -2065,6 +2072,7 @@ def private emit_grid_rows_blk(var te : TileEmit; var wbP, xb : LLVMOpaqueValue?
 // One 256-weight SUPERBLOCK, IQ4_XS/iq3s grp<mr> form (te.kq = 44/33): mx4's LUT decode (44)
 // or the byte-expanded signed panel (33; the gemv gathers it per superblock, the tile gets the
 // runtime unpack) — dot_lane's sign-trick lattice, k4's fold with no min term.
+[arch(at = "../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-planes")]
 def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var f : LLVMOpaqueValue? [8]; tokBase, tokCount : int) {   // nolint:STYLE037,STYLE038 — one register-coupled superblock loop nest (the kqv2 emitters' shape)
     let b = te.builder
     let rq = te.rq
@@ -2073,6 +2081,8 @@ def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var 
     let panel = kq_is_grid(te.kq)   // iq3s/iq3xxs/iq2s/iq2xs/iq2xxs: the byte-expanded signed panel replaces the nibble+LUT decode
     let iq2 = te.kq == 23 || te.kq == 24     // iq2s/iq2xs: per-16 UNSIGNED strips - lo/hi halves keep split accumulators
     let nl = te.kq == 45                     // iq4nl: the 44 LUT decode with q40's PER-BLOCK f16 d fold (no sub-scales, no min term)
+    let nv4 = te.kq == 49
+    let blockScale = nl || nv4
     let gather = panel && te.gridPanel != null   // gemv mode: gather this superblock off the packed planes first
     // the decode shape composes row GROUPS straight from the grid words (emit_grid_rows_blk) - no panel
     let pairs = gather && tokCount == 1 && grid_rows_path(te)
@@ -2091,26 +2101,27 @@ def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var 
             prefetch_block(te, wb, mr * int(IQ4XS_QSB))
         }
     }
-    var sb = LLVMBuildMul(b, sbi, te.types->ConstI64(uint64(mr * (nl ? 16 : 20))), "sb")
+    var sb = LLVMBuildMul(b, sbi, te.types->ConstI64(uint64(mr * (blockScale ? 16 : 20))), "sb")
     var xb = LLVMBuildMul(b, sbi, te.types->ConstI64(0x100ul), "xb")
     var vri8 = LLVMVectorType(te.types.t_int8, uint(te.rv))
     var dv : LLVMOpaqueValue? [2]
-    if (!nl) {   // one superblock d per row lane; iq4nl loads its per-block d inside the walk
+    if (!blockScale) {
         for (qd in range(rq)) {
             dv[qd] = load_f16_vec_at(te, te.sg, LLVMBuildAdd(b, sb, te.types->ConstI64(uint64(2 * (qd * te.rv))), ""), "d{qd}")
         }
     }
-    var d8nl : LLVMOpaqueValue? [4]
-    if (nl) {   // hoist the per-token activation scales - the per-block fold consumes them 8x
+    var d8tok : LLVMOpaqueValue? [4]
+    if (blockScale) {
         for (i in range(tokCount)) {
             let tk = tokBase + i
             var qp0 = LLVMBuildGEP2(b, te.types.t_float, te.xs[tk], sbi, "qp{tk}")
-            d8nl[i] = splat_f32(te, LLVMBuildLoad2Aligned(b, te.types.t_float, qp0, 4u, "d8{tk}"), "d8v{tk}")
+            d8tok[i] = splat_f32(te, LLVMBuildLoad2Aligned(b, te.types.t_float, qp0, 4u, "d8{tk}"), "d8v{tk}")
         }
     }
-    var iacc : LLVMOpaqueValue? [8]
+    var iacc, fsb : LLVMOpaqueValue? [8]
     for (i in range(tokCount * rq)) {
         iacc[i] = LLVMConstNull(te.vni32)
+        fsb[i] = LLVMConstNull(te.vnf32)
     }
     for (blk in range(8)) {
         var xoff0 = LLVMBuildAdd(b, xb, te.types->ConstI64(uint64(blk * 32)), "")
@@ -2159,7 +2170,7 @@ def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var 
                 var ulo = abs_w(te, wlo, "ulo{blk}_{j * rq + qd}")
                 var uhi = abs_w(te, whi, "uhi{blk}_{j * rq + qd}")
                 for (i in range(tokCount)) {
-                    if (iq2) {
+                    if (iq2 || nv4) {
                         a[i * rq + qd] = dot_lane(te, a[i * rq + qd], wlo, ulo, xv0[i], j)
                         a1[i * rq + qd] = dot_lane(te, a1[i * rq + qd], whi, uhi, xv1[i], j)
                     } else {
@@ -2176,8 +2187,22 @@ def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var 
             }
             for (i in range(tokCount)) {
                 for (qd in range(rq)) {
-                    var dsn = LLVMBuildFMul(b, dblk[qd], d8nl[i], "dsn{tokBase + i}_{blk}_{qd}")
+                    var dsn = LLVMBuildFMul(b, dblk[qd], d8tok[i], "dsn{tokBase + i}_{blk}_{qd}")
                     f[i * rq + qd] = fold_fma(te, LLVMBuildSIToFP(b, a[i * rq + qd], te.vnf32, ""), dsn, f[i * rq + qd], "f{tokBase + i}_{blk}_{qd}n")
+                }
+            }
+        } elif (nv4) {
+            var slo, shi : LLVMOpaqueValue? [2]
+            for (qd in range(rq)) {
+                var pp = LLVMBuildGEP2(b, te.types.t_int8, te.sg, LLVMBuildAdd(b, sb, te.types->ConstI64(uint64(blk * 2 * mr + 2 * (qd * te.rv))), ""), "")
+                var pair = LLVMBuildZExt(b, LLVMBuildLoad2Aligned(b, te.vni16, pp, 2u, ""), te.vni32, "sp{blk}_{qd}")
+                slo[qd] = ue4m3_half_ir(te, LLVMBuildAnd(b, pair, splat_i32n(te, 255), ""), "slo{blk}_{qd}")
+                shi[qd] = ue4m3_half_ir(te, LLVMBuildLShr(b, pair, splat_i32n(te, 8), ""), "shi{blk}_{qd}")
+            }
+            for (i in range(tokCount)) {
+                for (qd in range(rq)) {
+                    fsb[i * rq + qd] = fold_fma(te, LLVMBuildSIToFP(b, a[i * rq + qd], te.vnf32, ""), slo[qd], fsb[i * rq + qd], "fsb{tokBase + i}_{blk}_{qd}lo")
+                    fsb[i * rq + qd] = fold_fma(te, LLVMBuildSIToFP(b, a1[i * rq + qd], te.vnf32, ""), shi[qd], fsb[i * rq + qd], "fsb{tokBase + i}_{blk}_{qd}hi")
                 }
             }
         } else {
@@ -2205,8 +2230,15 @@ def private emit_block_iq4xs(var te : TileEmit; var sbi : LLVMOpaqueValue?; var 
             }
         }
     }
-    if (nl) {
-        return   // the per-block fold already landed everything in f
+    if (nv4) {
+        for (i in range(tokCount)) {
+            for (qd in range(rq)) {
+                f[i * rq + qd] = fold_fma(te, fsb[i * rq + qd], d8tok[i], f[i * rq + qd], "f{tokBase + i}_{qd}sb")
+            }
+        }
+    }
+    if (blockScale) {
+        return
     }
     for (i in range(tokCount)) {
         let tk = tokBase + i
@@ -2403,8 +2435,9 @@ def private setup_tile_emit(var te : TileEmit; var gc : LlvmCodeCtx; p : TilePer
     te.types = gc.jit.types
     te.interleave = rt.interleave
     te.dotKind = dot_kind(p.dotPrim)
+    te.rm_acc_sets = p.accs
     // mx4/kq/q51/iq4nl32 planes are kgroup-independent — under an smmla perm they ride the plain sdot lattice
-    let nibblePlane = te.mx4 || te.q51 || te.q5032 || te.iq4nl32 || te.kq != 0
+    let nibblePlane = te.mx4 || te.q51 || te.q5032 || te.iq4nl32 || te.kq != 0 || te.mlxBits != 0
     if (nibblePlane && te.dotKind == DOT_SMMLA) {
         te.dotKind = DOT_SDOT
     }
@@ -3316,6 +3349,20 @@ def private rm_e8m0_at(var te : TileEmit; var base, off : LLVMOpaqueValue?; name
     return LLVMBuildBitCast(b, bits, te.types.t_float, name)
 }
 
+//! `ue4m3_half_f32` in IR, byte for byte - a byte past 127 included: the value masks bit 7, the 0x7F test reads the raw byte as the reference does
+def private ue4m3_half_ir(var te : TileEmit; var v : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
+    let b = te.builder
+    var v7 = LLVMBuildAnd(b, v, splat_i32n(te, 127), "")
+    var norm = LLVMBuildBitCast(b, LLVMBuildAdd(b, LLVMBuildShl(b, v7, splat_i32n(te, 20), ""), splat_i32n(te, int(0x3B800000)), ""), te.vnf32, "")
+    var two = splat_f32(te, LLVMConstReal(te.types.t_float, 2.0lf), "")
+    var mhalf = splat_f32(te, LLVMConstReal(te.types.t_float, -0.0078125lf), "")
+    var sub = fold_fma(te, norm, two, mhalf, "")
+    var eZero = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntULT, v7, splat_i32n(te, 8), "")
+    var val = LLVMBuildSelect(b, eZero, sub, norm, "")
+    var isNan = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntEQ, v, splat_i32n(te, 127), "")
+    return LLVMBuildSelect(b, isNan, LLVMConstNull(te.vnf32), val, name)
+}
+
 def private rm_xs_at(var te : TileEmit; var bi : LLVMOpaqueValue?; t : int; name : string) : LLVMOpaqueValue? {
     let b = te.builder
     var qp = LLVMBuildGEP2(b, te.types.t_float, te.xs[t], bi, "")
@@ -3344,10 +3391,76 @@ def private rm_x_vec(var te : TileEmit; var bi : LLVMOpaqueValue?; nblk, t : int
     return rm_widen_block(te, x32, "x64_{t}")
 }
 
+let private RM_GEMV_ACC_SETS = 4
+let private RM_TILE_ACC_SETS = 2
+
+struct private RmLoopExit {
+    bi : LLVMOpaqueValue?
+    f : LLVMOpaqueValue? [16]       //! the accumulator sets there, [set x nt + token]
+}
+
+//! blocks [bi0, biEnd), `copies` body copies an iteration, each on its own accumulator set - biEnd a multiple of `copies` x `bpv` past bi0; leaves the builder at the loop's exit block
+def private rm_block_loop(gc : LlvmCodeCtx; var te : TileEmit; var bi0, biEnd : LLVMOpaqueValue?; bpv, copies, nt : int; paired : bool;
+                          var fIn : LLVMOpaqueValue? [16]; tag : string;
+                          body : block<(var bi : LLVMOpaqueValue?; nblk : int; paired : bool; var f : LLVMOpaqueValue? [4]) : void>) : RmLoopExit {
+    let b = gc.jit.builder
+    let i64 = te.types.t_int64
+    var pre = LLVMGetInsertBlock(b)
+    var head = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}head")
+    var bbody = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}body")
+    var exit = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}exit")
+    LLVMBuildBr(b, head)
+    LLVMPositionBuilderAtEnd(b, head)
+    var biPhi = LLVMBuildPhi(b, i64, "{tag}bi")
+    var biEntryVals <- [bi0]
+    var biEntryBlocks <- [pre]
+    LLVMAddIncoming(biPhi, biEntryVals, biEntryBlocks)
+    var fPhi : LLVMOpaqueValue? [16]
+    for (k in range(copies * nt)) {
+        fPhi[k] = LLVMBuildPhi(b, te.vnf32, "{tag}f{k}")
+        var fEntryVals <- [fIn[k]]
+        var fEntryBlocks <- [pre]
+        LLVMAddIncoming(fPhi[k], fEntryVals, fEntryBlocks)
+    }
+    var more = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntSLT, biPhi, biEnd, "{tag}more")
+    LLVMBuildCondBr(b, more, bbody, exit)
+    LLVMPositionBuilderAtEnd(b, bbody)
+    var fNext : LLVMOpaqueValue? [16]
+    for (u in range(copies)) {
+        var fcur : LLVMOpaqueValue? [4]
+        for (t in range(nt)) {
+            fcur[t] = fPhi[u * nt + t]
+        }
+        var bu = u == 0 ? biPhi : LLVMBuildAdd(b, biPhi, te.types->ConstI64(uint64(u * bpv)), "")
+        invoke(body, bu, bpv, paired, fcur)
+        for (t in range(nt)) {
+            fNext[u * nt + t] = fcur[t]
+        }
+    }
+    var biNext = LLVMBuildAdd(b, biPhi, te.types->ConstI64(uint64(copies * bpv)), "{tag}binext")
+    var bodyEnd = LLVMGetInsertBlock(b)
+    LLVMBuildBr(b, head)
+    var biLoopVals <- [biNext]
+    var biLoopBlocks <- [bodyEnd]
+    LLVMAddIncoming(biPhi, biLoopVals, biLoopBlocks)
+    for (k in range(copies * nt)) {
+        var fLoopVals <- [fNext[k]]
+        var fLoopBlocks <- [bodyEnd]
+        LLVMAddIncoming(fPhi[k], fLoopVals, fLoopBlocks)
+    }
+    LLVMPositionBuilderAtEnd(b, exit)
+    var r = RmLoopExit(bi = biPhi)
+    for (k in range(copies * nt)) {
+        r.f[k] = fPhi[k]
+    }
+    return r
+}
+
 //! the row loop of the walk: rows [r0, r1) `rstep` a group - the row-lane form (`paired`: a 128-bit lane a row's half
 //! block, the rows' plane bases in te.rm_wg / te.rm_sg) or a row alone (`bpv` blocks a vector) - the blocks under `body`,
 //! one ordered sum a row and token; leaves the builder at the loop's exit block
-def private rm_rows_loop(var gc : LlvmCodeCtx; var te : TileEmit; var r0, r1 : LLVMOpaqueValue?; rstep, bpv, nt : int; tile : bool; // nolint:STYLE038 - the row loop, the block loop and their phis are one walk
+[arch(at = "../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
+def private rm_rows_loop(var gc : LlvmCodeCtx; var te : TileEmit; var r0, r1 : LLVMOpaqueValue?; rstep, bpv, nt : int; tile : bool; // nolint:STYLE037,STYLE038 - the row loop, the block loops and their folds are one walk
                          var rev, yp, wp, sp, qrow, srowb, nb : LLVMOpaqueValue?; paired : bool;
                          body : block<(var bi : LLVMOpaqueValue?; nblk : int; paired : bool; var f : LLVMOpaqueValue? [4]) : void>) {
     let b = gc.jit.builder
@@ -3355,10 +3468,6 @@ def private rm_rows_loop(var gc : LlvmCodeCtx; var te : TileEmit; var r0, r1 : L
     let tag = paired ? "p" : "s"
     var rhead = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}rhead")
     var rbody = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}rbody")
-    var bhead = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}bhead")
-    var bbody = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}bbody")
-    var btail = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}btail")
-    var bfold = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}bfold")
     var rdone = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}rdone")
     var pre = LLVMGetInsertBlock(b)
     var any = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntSLT, r0, r1, "{tag}any")
@@ -3383,68 +3492,52 @@ def private rm_rows_loop(var gc : LlvmCodeCtx; var te : TileEmit; var r0, r1 : L
             te.rm_sg[i] = LLVMBuildGEP2(b, te.types.t_int8, sp, LLVMBuildMul(b, ri, srowb, ""), "srow{i}")
         }
     }
-    LLVMBuildBr(b, bhead)
-
-    LLVMPositionBuilderAtEnd(b, bhead)
-    var biPhi = LLVMBuildPhi(b, i64, "bi")
-    var fPhi : LLVMOpaqueValue? [4]
-    for (t in range(nt)) {
-        fPhi[t] = LLVMBuildPhi(b, te.vnf32, "f{t}")
+    let picked = nt == 1 ? RM_GEMV_ACC_SETS : (te.dotKind == DOT_SDOT ? 1 : RM_TILE_ACC_SETS)
+    let asked = te.rm_acc_sets
+    let nacc = asked <= 0 ? picked : (nt == 1 || asked < RM_TILE_ACC_SETS ? asked : RM_TILE_ACC_SETS)
+    var fZero : LLVMOpaqueValue? [16]
+    for (k in range(nacc * nt)) {
+        fZero[k] = LLVMConstNull(te.vnf32)
     }
-    var bi0 = LLVMConstNull(i64)
-    var biEntryVals <- [bi0]
-    var biEntryBlocks <- [rbody]
-    LLVMAddIncoming(biPhi, biEntryVals, biEntryBlocks)
-    for (t in range(nt)) {
-        var f0 = LLVMConstNull(te.vnf32)
-        var fEntryVals <- [f0]
-        var fEntryBlocks <- [rbody]
-        LLVMAddIncoming(fPhi[t], fEntryVals, fEntryBlocks)
+    let ustep = bpv * nacc
+    var nbU = ustep == 1 ? nb : LLVMBuildSub(b, nb, LLVMBuildSRem(b, nb, te.types->ConstI64(uint64(ustep)), ""), "nbu")
+    var e1 = rm_block_loop(gc, te, LLVMConstNull(i64), nbU, bpv, nacc, nt, paired, fZero, "{tag}u", body)
+    var fSets = e1.f
+    var curBi = e1.bi
+    if (nacc > 1) {
+        var nbFull = bpv == 1 ? nb : LLVMBuildSub(b, nb, LLVMBuildSRem(b, nb, te.types->ConstI64(uint64(bpv)), ""), "nbfull")
+        var fIn0 : LLVMOpaqueValue? [16]
+        for (t in range(nt)) {
+            fIn0[t] = e1.f[t]
+        }
+        var e2 = rm_block_loop(gc, te, e1.bi, nbFull, bpv, 1, nt, paired, fIn0, "{tag}r", body)
+        for (t in range(nt)) {
+            fSets[t] = e2.f[t]
+        }
+        curBi = e2.bi
     }
-    var bstep = te.types->ConstI64(uint64(bpv))
-    var nbFull = bpv == 1 ? nb : LLVMBuildSub(b, nb, LLVMBuildSRem(b, nb, bstep, ""), "nbfull")
-    var more = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntSLT, biPhi, nbFull, "more")
-    LLVMBuildCondBr(b, more, bbody, btail)
-
-    LLVMPositionBuilderAtEnd(b, bbody)
-    var fcur : LLVMOpaqueValue? [4]
-    for (t in range(nt)) {
-        fcur[t] = fPhi[t]
-    }
-    invoke(body, biPhi, bpv, paired, fcur)
-    var biNext = LLVMBuildAdd(b, biPhi, bstep, "binext")
-    var bodyEnd = LLVMGetInsertBlock(b)
-    LLVMBuildBr(b, bhead)
-    var biLoopVals <- [biNext]
-    var biLoopBlocks <- [bodyEnd]
-    LLVMAddIncoming(biPhi, biLoopVals, biLoopBlocks)
-    for (t in range(nt)) {
-        var fLoopVals <- [fcur[t]]
-        var fLoopBlocks <- [bodyEnd]
-        LLVMAddIncoming(fPhi[t], fLoopVals, fLoopBlocks)
-    }
-
-    LLVMPositionBuilderAtEnd(b, btail)
+    var btail = LLVMGetInsertBlock(b)
+    var bfold = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}bfold")
     var fTail : LLVMOpaqueValue? [4]
     for (t in range(nt)) {
-        fTail[t] = fPhi[t]
+        fTail[t] = fSets[t]
     }
     if (bpv == 2) {
-        var tailOn = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntSLT, biPhi, nb, "tail")
+        var tailOn = LLVMBuildICmp(b, LLVMIntPredicate.LLVMIntSLT, curBi, nb, "tail")
         var tbody = LLVMAppendBasicBlockInContext(gc.jit.ctx, gc.impl, "{tag}tbody")
         LLVMBuildCondBr(b, tailOn, tbody, bfold)
         LLVMPositionBuilderAtEnd(b, tbody)
         var fT : LLVMOpaqueValue? [4]
         for (t in range(nt)) {
-            fT[t] = fPhi[t]
+            fT[t] = fSets[t]
         }
-        invoke(body, biPhi, 1, paired, fT)
+        invoke(body, curBi, 1, paired, fT)
         var tailEnd = LLVMGetInsertBlock(b)
         LLVMBuildBr(b, bfold)
         LLVMPositionBuilderAtEnd(b, bfold)
         for (t in range(nt)) {
             var fFold = LLVMBuildPhi(b, te.vnf32, "ffold{t}")
-            var foldVals <- [fPhi[t], fT[t]]
+            var foldVals <- [fSets[t], fT[t]]
             var foldBlocks <- [btail, tailEnd]
             LLVMAddIncoming(fFold, foldVals, foldBlocks)
             fTail[t] = fFold
@@ -3452,6 +3545,11 @@ def private rm_rows_loop(var gc : LlvmCodeCtx; var te : TileEmit; var r0, r1 : L
     } else {
         LLVMBuildBr(b, bfold)
         LLVMPositionBuilderAtEnd(b, bfold)
+    }
+    for (u in range(1, nacc)) {
+        for (t in range(nt)) {
+            fTail[t] = LLVMBuildFAdd(b, fTail[t], fSets[u * nt + t], "fsum{t}_{u}")
+        }
     }
 
     for (t in range(nt)) {
@@ -4081,10 +4179,12 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
     let iq4nl = fmt == KqFmt.iq4nl
     let iq4xs = fmt == KqFmt.iq4xs
     let iq3s4 = fmt == KqFmt.iq3s4
+    let nv4 = fmt == KqFmt.nv4
     let grid = fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2s || fmt == KqFmt.iq2xs || fmt == KqFmt.iq2xxs
-    return false if (!(k4 || k5 || k6 || k3 || k2 || q40 || iq4nl || iq4xs || iq3s4 || grid))
-    let lut = q40 || iq4nl || iq4xs || iq3s4
+    return false if (!(k4 || k5 || k6 || k3 || k2 || q40 || iq4nl || iq4xs || iq3s4 || nv4 || grid))
+    let lut = q40 || iq4nl || iq4xs || iq3s4 || nv4
     let signedW = lut || grid             //! LUT and grid weights are signed bytes: the sign trick on the u8 x i8 dots
+    let perStripFloat = nv4
     let twoWord = iq4xs || iq3s4 || fmt == KqFmt.iq3s || fmt == KqFmt.iq3xxs || fmt == KqFmt.iq2xxs   //! the codebook row: f16 d, eight 4-bit fields
     let fieldSc = twoWord && !iq4xs       //! the field's sub-scale is 1 + 2 x field
     let strips16 = fmt == KqFmt.iq2s || fmt == KqFmt.iq2xs   //! sixteen per-16 strip scales after the f16 d
@@ -4111,8 +4211,11 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
         for (t in range(nt)) {
             xsv[t] = rm_xs_at(te, sbv, t, "xs{t}")
         }
-        var dsc, dmn, w0, w1 : LLVMOpaqueValue?
-        if (twoWord) {
+        var dsc, dmn, w0, w1, site : LLVMOpaqueValue?
+        if (nv4) {
+            var soff16 = LLVMBuildAdd(b, soff, te.types->ConstI64(16ul), "")
+            site = LLVMBuildBitCast(b, rm_u32_at(te, te.sg, soff16, ""), te.types.t_float, "site")
+        } elif (twoWord) {
             w0 = rm_u32_at(te, te.sg, soff, "w0")
             var soff4 = LLVMBuildAdd(b, soff, te.types->ConstI64(4ul), "")
             w1 = rm_u32_at(te, te.sg, soff4, "w1")
@@ -4175,6 +4278,22 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
         let loMask <- [for (i in range(16)); i]
         let hiMask <- [for (i in range(16)); 16 + i]
         let cat <- [for (i in range(64)); i]
+        var ssc : LLVMOpaqueValue? [16]   // nv4, [token x 4 + vector]: the sixteen strip scales at half x site x the token's scale, rv lanes a vector
+        if (nv4) {
+            var ue16 = load_vec(te, te.v16i8, te.sg, soff, "ue16")
+            var siteXsv : LLVMOpaqueValue? [4]
+            for (t in range(nt)) {
+                siteXsv[t] = splat_f32(te, LLVMBuildFMul(b, site, xsv[t], ""), "sxs{t}")
+            }
+            for (k in range(16 / te.rv)) {
+                var inscope sub_mask <- [for (i in range(te.rv)); k * te.rv + i]
+                var sub = LLVMBuildShuffleVector(b, te.types, ue16, ue16, sub_mask, "")
+                var sv = ue4m3_half_ir(te, LLVMBuildZExt(b, sub, te.vni32, ""), "ue{k}")
+                for (t in range(nt)) {
+                    ssc[t * 4 + k] = LLVMBuildFMul(b, sv, siteXsv[t], "ssc{t}_{k}")
+                }
+            }
+        }
         var j = 0
         while (j < 8) {
             // the vector's blocks' codes in k order and their sub-scales (the low strip or whole block, and the high strip)
@@ -4184,7 +4303,7 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
                 var c : LLVMOpaqueValue?
                 if (grid) {
                     c = rm_grid_block(te, fmt, qoff, jj, "gw{jj}")
-                } elif (k4 || k5 || q40 || iq4nl || iq4xs || iq3s4) {
+                } elif (k4 || k5 || q40 || iq4nl || iq4xs || iq3s4 || nv4) {
                     var noff = LLVMBuildAdd(b, qoff, te.types->ConstI64(uint64(16 * jj)), "")
                     c = rm_nib_codes(te, noff, "nib{jj}")
                     if (k5) {
@@ -4248,6 +4367,9 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
                     var o1 = LLVMBuildAdd(b, soff, te.types->ConstI64(uint64(4 + 2 * jj + 1)), "")
                     sc0[tb] = rm_u8_at(te, te.sg, o0, "sc{jj}a")
                     sc1[tb] = rm_u8_at(te, te.sg, o1, "sc{jj}b")
+                } elif (nv4) {
+                    sc0[tb] = null
+                    sc1[tb] = null
                 } else {   // q40, iq4nl: the block's own f16 d
                     var o = LLVMBuildAdd(b, soff, te.types->ConstI64(uint64(2 * jj)), "")
                     sc0[tb] = rm_f16_at(te, te.sg, o, "bd{jj}")
@@ -4312,6 +4434,19 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
                         var dqv = splat_to(te, te.vnf32, dq, "dq")
                         var af = LLVMBuildSIToFP(b, a, te.vnf32, "af")
                         f[t] = fold_fma(te, af, dqv, f[t], "fblk{t}")
+                    } elif (perStripFloat) {
+                        var zero4 = LLVMConstNull(te.vni32)
+                        var args0 <- [zero4, wlo, x0]
+                        var a0 = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, args0, "a0")
+                        var args1 <- [zero4, whi, x1]
+                        var a1 = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, args1, "a1")
+                        var ssv = ssc[t * 4 + (2 * j) / te.rv]
+                        var inscope m0 <- [for (_i in range(te.rv)); (2 * j) % te.rv]
+                        var inscope m1 <- [for (_i in range(te.rv)); (2 * j) % te.rv + 1]
+                        var dq0 = LLVMBuildShuffleVector(b, te.types, ssv, ssv, m0, "dq0")
+                        var dq1 = LLVMBuildShuffleVector(b, te.types, ssv, ssv, m1, "dq1")
+                        f[t] = fold_fma(te, LLVMBuildSIToFP(b, a0, te.vnf32, ""), dq0, f[t], "flo{t}")
+                        f[t] = fold_fma(te, LLVMBuildSIToFP(b, a1, te.vnf32, ""), dq1, f[t], "fhi{t}")
                     } else {
                         var scaled = rm_dot_strips_neon(te, wlo, whi, x0, x1, sc0[0], sc1[0])
                         dot_sum[t] = LLVMBuildAdd(b, dot_sum[t], scaled, "isum{t}")
@@ -4325,6 +4460,17 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
                         var dqv = rm_scale_lanes(te, dq0, dq1, blocks_per_vec, "dq")
                         var af = LLVMBuildSIToFP(b, a, te.vnf32, "af")
                         f[t] = fold_fma(te, af, dqv, f[t], "fblk{t}")
+                    } elif (perStripFloat) {
+                        var a = rm_dot_vec(te, wv, xv)
+                        var sidx : int [4]
+                        for (q in range(4)) {
+                            sidx[q] = blocks_per_vec == 2 ? 2 * j + q : 2 * j + q / 2
+                        }
+                        var inscope qmask <- [for (i in range(te.rv)); sidx[i / (te.rv / 4)] % te.rv]
+                        var ssv = ssc[t * 4 + (2 * j) / te.rv]
+                        var dqv = LLVMBuildShuffleVector(b, te.types, ssv, ssv, qmask, "dq")
+                        var af = LLVMBuildSIToFP(b, a, te.vnf32, "af")
+                        f[t] = fold_fma(te, af, dqv, f[t], "fblk{t}")
                     } else {
                         var scaled = rm_dot_strips(te, wv, xv, q0, q1, q2, q3, signedW)
                         dot_sum[t] = LLVMBuildAdd(b, dot_sum[t], scaled, "isum{t}")
@@ -4333,7 +4479,7 @@ def private rm_kq_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE03
             }
             j += blocks_per_vec
         }
-        if (!perBlockD) {
+        if (!perBlockD && !perStripFloat) {
             for (t in range(nt)) {
                 var dq = LLVMBuildFMul(b, dsc, xsv[t], "dq")
                 var dqv = splat_to(te, te.vnf32, dq, "dqv")
@@ -4540,6 +4686,139 @@ def private rm_b32_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE0
 
 def private rm_b32_gemv_gen(var gc : LlvmCodeCtx) : bool => rm_b32_gen(gc, 1)
 def private rm_b32_tile4_gen(var gc : LlvmCodeCtx) : bool => rm_b32_gen(gc, 4)
+
+//! one per-lane i8 constant vector of `lanes` lanes, lane k `v(k)`
+def private const_lanes_i8(te : TileEmit; lanes : int; v : block<(k : int) : int>) : LLVMOpaqueValue? {
+    var elems <- [for (k in range(lanes)); LLVMConstInt(te.types.t_int8, uint64(invoke(v, k) & 255), 0)]
+    return LLVMConstVector(array_data_ptr(elems), uint(lanes))
+}
+
+//! an affine block's 32 codes at byte offset `off` of the row's quant plane as unsigned bytes in k order (`mlx_code`'s
+//! layout): 4-bit codes a nibble pair a byte, the even k low; 6-bit codes four a 3-byte triple at bits 6k of its
+//! little-endian 24 bits; 8-bit codes a byte each
+def private rm_aff_codes(var te : TileEmit; var off : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
+    let b = te.builder
+    return rm_load32(te, off, name) if (te.mlxBits == 8)
+    if (te.mlxBits == 4) {
+        var v16 = load_v16i8(te, te.wg, off, "av")
+        var lo = LLVMBuildAnd(b, v16, const_splat(te.types.t_int8, 16, 15ul), "alo")
+        var hi = LLVMBuildLShr(b, v16, const_splat(te.types.t_int8, 16, 4ul), "ahi")
+        let zip <- [for (k in range(32)); (k & 1) == 0 ? k / 2 : 16 + k / 2]
+        return LLVMBuildShuffleVector(b, te.types, lo, hi, zip, name)
+    }
+    //! code 4g + r of a triple (b0, b1, b2): r 0 = b0 & 63, 1 = b0 >> 6 | b1 << 2, 2 = b1 >> 4 | b2 << 4, 3 = b2 >> 2
+    var v24 = load_vec(te, LLVMVectorType(te.types.t_int8, 24u), te.wg, off, "a6")
+    let lowAt <- [for (k in range(32)); 3 * (k / 4) + (k % 4 == 0 ? 0 : k % 4 - 1)]
+    let highAt <- [for (k in range(32)); 3 * (k / 4) + (k % 4 == 3 ? 2 : k % 4)]
+    var pv = LLVMBuildShuffleVector(b, te.types, v24, v24, lowAt, "a6p")
+    var qv = LLVMBuildShuffleVector(b, te.types, v24, v24, highAt, "a6q")
+    var shr = const_lanes_i8(te, 32) $(k) => k % 4 == 0 ? 0 : 8 - 2 * (k % 4)
+    var shl = const_lanes_i8(te, 32) $(k) => k % 4 == 1 || k % 4 == 2 ? 2 * (k % 4) : 0
+    var keep = const_lanes_i8(te, 32) $(k) => k % 4 == 1 || k % 4 == 2 ? 63 : 0
+    var lo = LLVMBuildLShr(b, pv, shr, "a6lo")
+    var hi = LLVMBuildAnd(b, LLVMBuildShl(b, qv, shl, ""), keep, "a6hi")
+    return LLVMBuildAnd(b, LLVMBuildOr(b, lo, hi, ""), const_splat(te.types.t_int8, 32, 63ul), name)
+}
+
+//! an affine pair's half at byte offset `off` of the row's scale plane, widened: F16, or BF16 under te.mlxBf16 (`mlx_half`)
+def private rm_aff_half_at(var te : TileEmit; var off : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
+    return rm_f16_at(te, te.sg, off, name) if (!te.mlxBf16)
+    let b = te.builder
+    var hp = LLVMBuildGEP2(b, te.types.t_int8, te.sg, off, "")
+    var h = LLVMBuildLoad2Aligned(b, te.types.t_int16, hp, 1u, "")
+    var w = LLVMBuildShl(b, LLVMBuildZExt(b, h, te.types.t_int32, ""), te.types->ConstI32(16ul), "")
+    return LLVMBuildBitCast(b, w, te.types.t_float, name)
+}
+
+//! the affine members' row-major kernels over their disk-order planes: per 32-block (scale x isum + bias x asum) x xs,
+//! `dot_mlxq8_scalar`'s integer terms - the 8-bit codes ride as signed levels (code - 128), + 128 x asum restoring the dot
+[arch(at = "../ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena")]
+def private rm_aff_gen(var gc : LlvmCodeCtx; nt : int) : bool { // nolint:STYLE038 - one register-coupled block body a format family
+    if (!ptrs_then_i64_signature(gc.fn, 6, nt > 1 ? 2 : 3)) return false
+    let p = parse_perm(gc)
+    if (perm_declines(gc, p)) return false
+    let fmt = rm_gen_fmt(gc)
+    return false if (!kq_mlx_affine(fmt))
+    var te = TileEmit(mlxBits = kq_mlx_bits(fmt), mlxBf16 = kq_mlx_bf16(fmt))
+    if (!setup_tile_emit(te, gc, p, false)) return false
+    te.gctx = gc.jit.ctx
+    let neon = te.dotKind == DOT_SDOT
+    let qsb = kq_qsb(fmt)
+    let signedLevels = te.mlxBits == 8
+    return rm_rows_walk(gc, te, qsb, kq_ssb(fmt), true, 32, nt, 0) $(bi, nblk, _paired, f) {
+        let b = te.builder
+        var biv = bi
+        var codes, sc, bs, bij : LLVMOpaqueValue? [2]
+        for (j in range(nblk)) {
+            bij[j] = j == 0 ? biv : LLVMBuildAdd(b, biv, te.types->ConstI64(1ul), "")
+            var qoff = LLVMBuildMul(b, bij[j], te.types->ConstI64(uint64(qsb)), "qoff{j}")
+            codes[j] = rm_aff_codes(te, qoff, "codes{j}")
+            if (signedLevels) {
+                codes[j] = LLVMBuildXor(b, codes[j], const_splat(te.types.t_int8, 32, 0x80ul), "lev{j}")
+            }
+            var poff = LLVMBuildMul(b, LLVMBuildLShr(b, bij[j], te.types->ConstI64(1ul), ""), te.types->ConstI64(uint64(MLX_PAIR_BYTES)), "poff{j}")
+            sc[j] = rm_aff_half_at(te, poff, "s{j}")
+            bs[j] = rm_aff_half_at(te, LLVMBuildAdd(b, poff, te.types->ConstI64(2ul), ""), "b{j}")
+        }
+        var wlo, whi, wv : LLVMOpaqueValue?
+        if (neon) {
+            let loMask <- [for (i in range(16)); i]
+            let hiMask <- [for (i in range(16)); 16 + i]
+            wlo = LLVMBuildShuffleVector(b, te.types, codes[0], codes[0], loMask, "wlo")
+            whi = LLVMBuildShuffleVector(b, te.types, codes[0], codes[0], hiMask, "whi")
+        } elif (te.width == 256) {
+            wv = codes[0]
+        } elif (nblk == 2) {
+            let cat <- [for (i in range(64)); i]
+            wv = LLVMBuildShuffleVector(b, te.types, codes[0], codes[1], cat, "codes64")
+        } else {
+            wv = rm_widen_block(te, codes[0], "codes64")
+        }
+        for (t in range(nt)) {
+            var isum, xsum : LLVMOpaqueValue?
+            if (neon) {
+                var zero4 = LLVMConstNull(te.vni32)
+                var boff = LLVMBuildMul(b, biv, te.types->ConstI64(32ul), "boff")
+                var x0 = load_v16i8(te, te.x[t], boff, "x0")
+                var x1 = load_v16i8(te, te.x[t], LLVMBuildAdd(b, boff, te.types->ConstI64(16ul), ""), "x1")
+                var args0 <- [zero4, wlo, x0]
+                var a0 = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, args0, "a0")
+                var args1 <- [a0, whi, x1]
+                isum = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, args1, "isum")
+                var ones16 = const_splat(te.types.t_int8, 16, 1ul)
+                var sargs0 <- [zero4, ones16, x0]
+                var s0 = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, sargs0, "")
+                var sargs1 <- [s0, ones16, x1]
+                xsum = LLVMBuildCall2(b, te.sdot_ty, te.sdot_decl, sargs1, "xsum")
+            } else {
+                var xv = rm_x_vec(te, biv, nblk, t)
+                isum = signedLevels ? rm_dot_vec(te, wv, xv) : kq_dot_mem(te, LLVMConstNull(te.vni32), wv, xv)
+                var ones = const_splat(te.types.t_int8, te.width / 8, 1ul)
+                xsum = kq_dot_mem(te, LLVMConstNull(te.vni32), ones, xv)
+            }
+            if (signedLevels) {
+                isum = LLVMBuildAdd(b, isum, LLVMBuildShl(b, xsum, splat_i32n(te, 7), ""), "isum8")
+            }
+            var q0 = rm_xs_at(te, biv, t, "q0")
+            var sq0 = LLVMBuildFMul(b, sc[0], q0, "sq0")
+            var bq0 = LLVMBuildFMul(b, bs[0], q0, "bq0")
+            var sq1 = sq0
+            var bq1 = bq0
+            if (nblk == 2) {
+                var q1 = rm_xs_at(te, bij[1], t, "q1")
+                sq1 = LLVMBuildFMul(b, sc[1], q1, "sq1")
+                bq1 = LLVMBuildFMul(b, bs[1], q1, "bq1")
+            }
+            var sv = rm_scale_lanes(te, sq0, sq1, nblk, "sv")
+            var bv = rm_scale_lanes(te, bq0, bq1, nblk, "bv")
+            f[t] = fold_fma(te, LLVMBuildSIToFP(b, isum, te.vnf32, "af"), sv, f[t], "fs{t}")
+            f[t] = fold_fma(te, LLVMBuildSIToFP(b, xsum, te.vnf32, "xf"), bv, f[t], "fb{t}")
+        }
+    }
+}
+
+def private rm_aff_gemv_gen(var gc : LlvmCodeCtx) : bool => rm_aff_gen(gc, 1)
+def private rm_aff_tile4_gen(var gc : LlvmCodeCtx) : bool => rm_aff_gen(gc, 4)
 
 // The MXFP4 GEMV: same rows-range walk as gemv_gen over grp<mr>-interleaved nibble/exponent
 // planes — emit_block_mx4 swaps the weight load for LUT dequant (tbl1/pshufb) and the scale
@@ -4777,6 +5056,15 @@ def private panel_scales(var te : TileEmit; fmt : int; var sb : LLVMOpaqueValue?
         s[1] = dd
         o[0] = null
         o[1] = null
+    } elif (fmt == 49) {   //! the block's two UE4M3 strip codes a row, the rows' pairs interleaved: strip h of row r is byte 2r + h
+        var v32i8 = LLVMVectorType(te.types.t_int8, 32u)
+        var pairs = LLVMBuildLoad2Aligned(b, v32i8, panel_gep8(te, sb, blk * 32), 1u, "ue")
+        for (h in range(2)) {
+            var inscope mask <- [for (r in range(16)); 2 * r + h]
+            var codes = LLVMBuildZExt(b, LLVMBuildShuffleVector(b, te.types, pairs, pairs, mask, ""), te.vni32, "")
+            s[h] = ue4m3_half_ir(te, codes, "s{h}")
+            o[h] = null
+        }
     } elif (fmt == 2) {
         var dd = panel_f16_row(te, sb, 256, "dd")
         var dm = panel_f16_row(te, sb, 288, "dm")
@@ -4969,7 +5257,7 @@ def private panel_gen_impl(var gc : LlvmCodeCtx; fmt, q8ScaleBytes : int) : bool
         if (te.pshuf_decl == null) return false
         var b2Types <- [te.vwi8, te.vwi8]
         te.pshuf_ty = LLVMFunctionType(te.vwi8, b2Types)
-        te.lut = codebook_lut(te, fmt == 35 ? iq3s4_lut() : iq4nl_lut(), 4)
+        te.lut = codebook_lut(te, fmt == 35 ? iq3s4_lut() : (fmt == 49 ? mx4_lut() : iq4nl_lut()), 4)
     }
     let signed = q8 || kq_is_grid(fmt) || kq_is_lut(fmt)
     let ioff = panel_ioff(fmt)
@@ -5133,7 +5421,11 @@ def public register_dasllama_gemm_generators {
         register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_gemv", @@rm_b32_gemv_gen)
         register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_tile4", @@rm_b32_tile4_gen)
     }
-    for (f in [KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.k3, KqFmt.k2, KqFmt.q40, KqFmt.iq4nl, KqFmt.iq4xs, KqFmt.iq3s4,
+    for (f in [KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b, KqFmt.mlx6b]) {
+        register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_gemv", @@rm_aff_gemv_gen)
+        register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_tile4", @@rm_aff_tile4_gen)
+    }
+    for (f in [KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.k3, KqFmt.k2, KqFmt.q40, KqFmt.iq4nl, KqFmt.iq4xs, KqFmt.iq3s4, KqFmt.nv4,
                KqFmt.iq3s, KqFmt.iq3xxs, KqFmt.iq2s, KqFmt.iq2xs, KqFmt.iq2xxs]) {
         register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_gemv", @@rm_kq_gemv_gen)
         register_llvm_code_generator("dasllama_gemm_gen::{f}_rm_tile4", @@rm_kq_tile4_gen)

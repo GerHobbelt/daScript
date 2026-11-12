@@ -30,9 +30,8 @@ require math
 //! the head sizes a flash tile is stamped at
 def fa_head_ok(hs : int64) : bool => hs == 64l || hs == 128l || hs == 256l || hs == 512l
 
-//! the KHR flash tile serves a head of 64, 128, 256 or 512 on an ungated model, the softcap at 256 alone (its cap stamps)
-def fa_khr_serves(hs : int64; cap : float; gated : bool) : bool
-    => fa_head_ok(hs) && !gated && (cap == 0.0 || hs == 256l)
+//! the KHR flash tile serves what the cm2 tile serves but the head of 96 (its lane map walks the head in 64-wide halves)
+def fa_khr_serves(hs : int64; cap : float; gated : bool) : bool => hs != 96l && fa_cm2_serves(hs, cap, gated)
 
 //! the cm2 flash tile serves a head of 64, 96, 128, 256 or 512, gated at 256 alone, the softcap at an ungated 256 alone
 def fa_cm2_serves(hs : int64; cap : float; gated : bool) : bool
@@ -951,6 +950,377 @@ class DnScan : DnScanT {
     }
 }
 
+let DN_CHUNK_QS = DN_MAX_DS / 2l + 4l   //! a staged q / k / state row's words: the halves plus a four-word pad, so a fragment load's eight rows land on eight bank groups
+let DN_CHUNK_TS = 12l                   //! a 16-wide pair matrix's row words (T, P, delta / solved, solved-to-end): eight halves plus the pad
+let DN_CHUNK_FS = 20l                   //! a 16 x 16 f32 landing's row floats
+let DN_CHUNK_US = DN_MAX_DS + 4l        //! the state update's f32 landing row, [v][d]
+
+//! the window's chunked delta rule on the KHR 16 x 16 f16 tiles - the Vulkan home's body (the CUDA home stamps its own
+//! `DnScanChunkCuT`): four subgroups a workgroup over one head's sixteen state columns; the chunk's q and k rows staged as f16
+//! hi/lo pairs, k written over the spent q rows a second time transposed ([d][t]) as the update's B operand; the state slice
+//! transposed ([v][d]) as hi/lo pairs alone, so it serves Q S and K S as a column-layout B operand and the update lands on the
+//! same layout; T = (I + beta A)^-1 by forward substitution, two rows a subgroup on its lane halves, a lane a column; every
+//! tile product the three hi/lo terms, every staged row padded off the bank stride (`DN_CHUNK_QS`, `DN_CHUNK_TS`)
+[ |> template_struct_instance]
+class template DnScanChunkT {
+    @ssbo @binding = 0 @readonly conv : array<float>     //! the conv output rows (position-major: q | k | v)
+    @ssbo @binding = 1 state : array<float>              //! the persistent per-head f32 state [nvh][ds][ds]
+    @ssbo @binding = 2 @readonly smalls : array<float>   //! raw beta/g rows, a/dt per head (push offsets)
+    @ssbo @binding = 3 orows : array<float>              //! the raw o rows at o_off
+    @ssbo @binding = 4 @readonly caps : array<uint>      //! the window's capture records
+    @ssbo @binding = 5 capst : array<float>              //! the checkpoint rows (`snap_dev`): a capture's state lands at its row's base plus the layer's
+    @push_constant pa : DnScanArgs
+    @workgroup qhi : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]   //! the chunk's q rows as f16 pairs, [t][d], and their residues; after the products, k transposed [d][t] at eight words a row
+    @workgroup qlo : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]
+    @workgroup khi : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]   //! ... the k rows
+    @workgroup klo : uint[int(DN_CHUNK_C) * int(DN_CHUNK_QS)]
+    @workgroup shi : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_QS)]  //! the state slice transposed, [v][d], as pairs and residues
+    @workgroup slo : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_QS)]
+    @workgroup stage : float[4 * int(DN_CHUNK_C) * int(DN_CHUNK_FS) + int(DN_CHUNK_VS) * int(DN_CHUNK_US)]   //! four 16 x 16 f32 landings (K S; Q S, then decay Q S in place; K K^T, then beta A in place; Q K^T), then the state update's [v][d]
+    @workgroup dhi : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_TS)]  //! delta, then solved, transposed [v][t], as pairs and residues
+    @workgroup dlo : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_TS)]
+    @workgroup ghi : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_TS)]  //! solved x decay-to-end, [v][t]: the state update's A operand
+    @workgroup glo : uint[int(DN_CHUNK_VS) * int(DN_CHUNK_TS)]
+    @workgroup thi : uint[int(DN_CHUNK_C) * int(DN_CHUNK_TS)]   //! T = (I + beta A)^-1
+    @workgroup tlo : uint[int(DN_CHUNK_C) * int(DN_CHUNK_TS)]
+    @workgroup phi : uint[int(DN_CHUNK_C) * int(DN_CHUNK_TS)]   //! P = lower(Q K^T decay)
+    @workgroup plo : uint[int(DN_CHUNK_C) * int(DN_CHUNK_TS)]
+    @workgroup prefix : float[int(DN_CHUNK_C)]                 //! the in-chunk log-decay prefix (inclusive)
+    @workgroup egs : float[int(DN_CHUNK_C)]                    //! exp(prefix)
+    @workgroup bts : float[int(DN_CHUNK_C)]                    //! sigmoid(beta) a token
+
+    //! the pair's two values back: the half plus its residue
+    def join_pair(hi, lo : uint) : float2 => unpackHalf2x16(hi) + unpackHalf2x16(lo)
+
+    //! one 16 x 16 tile product over `ksteps` k16 steps on hi/lo pairs (three tile products a step), landed as f32 at `stage[dst]` with
+    //! row stride `dstride`: the A operand `ak` (0 q, 1 k, 2 T, 3 P, 4 solved-to-end) row-major from word `ai0` stepping `astep`, stride
+    //! `ast`; the B operand `bk` (0 the state, 1 k, 2 delta / solved, 3 k transposed over the q rows) column-major - its rows the output
+    //! columns - from word `bi0` stepping `bstep`, stride `bs`
+    [spirv_inline]
+    def tile_product(ak, ai0, astep, ast, bk, bi0, bstep, bs, ksteps, dst, dstride : int) {
+        var acc : coopmatAcc_f32_16x16
+        for (ks in range(ksteps)) {
+            let ai = ai0 + ks * astep
+            let bi = bi0 + ks * bstep
+            var a0, a1 : coopmatA_f16_16x16
+            if (ak == 0) {
+                coopmatLoad(a0, qhi, ai, ast, 0)
+                coopmatLoad(a1, qlo, ai, ast, 0)
+            } elif (ak == 1) {
+                coopmatLoad(a0, khi, ai, ast, 0)
+                coopmatLoad(a1, klo, ai, ast, 0)
+            } elif (ak == 2) {
+                coopmatLoad(a0, thi, ai, ast, 0)
+                coopmatLoad(a1, tlo, ai, ast, 0)
+            } elif (ak == 3) {
+                coopmatLoad(a0, phi, ai, ast, 0)
+                coopmatLoad(a1, plo, ai, ast, 0)
+            } else {
+                coopmatLoad(a0, ghi, ai, ast, 0)
+                coopmatLoad(a1, glo, ai, ast, 0)
+            }
+            var b0, b1 : coopmatB_f16_16x16
+            if (bk == 0) {
+                coopmatLoad(b0, shi, bi, bs, 1)
+                coopmatLoad(b1, slo, bi, bs, 1)
+            } elif (bk == 1) {
+                coopmatLoad(b0, khi, bi, bs, 1)
+                coopmatLoad(b1, klo, bi, bs, 1)
+            } elif (bk == 2) {
+                coopmatLoad(b0, dhi, bi, bs, 1)
+                coopmatLoad(b1, dlo, bi, bs, 1)
+            } else {
+                coopmatLoad(b0, qhi, bi, bs, 1)
+                coopmatLoad(b1, qlo, bi, bs, 1)
+            }
+            acc = coopmatMulAdd(a1, b0, acc)
+            acc = coopmatMulAdd(a0, b1, acc)
+            acc = coopmatMulAdd(a0, b0, acc)
+        }
+        coopmatStore(acc, stage, dst, dstride, 0)
+    }
+
+    [spirv_inline, arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+    def dn_scan_chunk_body {   // nolint:STYLE037,STYLE038 - the chunk pipeline's barrier-coupled phases
+        let VS = DN_CHUNK_VS
+        let QS = uint(DN_CHUNK_QS)
+        let TS = uint(DN_CHUNK_TS)
+        let FS = uint(DN_CHUNK_FS)
+        let US = uint(DN_CHUNK_US)
+        let UP0 = 4u * DN_CHUNK_C * FS   // the state update's landing past the four 16 x 16 ones
+        let ds = max(2u, pa.ds)           // clamped: every divisor below reads it
+        let dw = ds / 2u                  // a q / k / state row's live words
+        let nsl = max(1u, ds / VS)
+        let h = gl_WorkGroupID.x / nsl
+        let v0 = (gl_WorkGroupID.x % nsl) * VS
+        let kh = h % max(1u, pa.nkh)
+        let tid = gl_LocalInvocationID.x
+        let sg = tid >> 5u
+        let lane = tid & 31u
+        let aa = smalls[pa.a_off + h]
+        let dtb = smalls[pa.dt_off + h]
+        let cbase = pa.row0 * pa.cd
+        let sbase = pa.region_state_base + h * ds * ds + v0
+        // the state slice in, transposed to [v][d], as pairs
+        var i = tid
+        while (i < VS * dw) {
+            let v = i / dw
+            let d = (i % dw) * 2u
+            let sp = split_pair(float2(state[sbase + d * ds + v], state[sbase + (d + 1u) * ds + v]))
+            shi[v * QS + i % dw] = sp.x
+            slo[v * QS + i % dw] = sp.y
+            i += 128u
+        }
+        var c0 = 0u
+        while (c0 < pa.npos) {
+            var valid = min(DN_CHUNK_C, pa.npos - c0)
+            var ci = 0u
+            while (ci < pa.cap_n) {   // a capture row inside the chunk ends it there, so the checkpoint reads the state after that row
+                let cr = caps[pa.cap_rec + ci * 2u]
+                if (cr > c0 && cr - c0 < valid) {
+                    valid = cr - c0
+                }
+                ci++
+            }
+            barrier()   // the last chunk's readers of the staged rows and the state are done
+            // the q and k rows as pairs, zero past `valid`: the loads of a lane's eight pairs issued together
+            {
+                var qv, kv : float2[8]
+                for [unroll] (it in range(8)) {
+                    let j = tid + uint(it) * 128u
+                    let t = j / dw
+                    let d = (j % dw) * 2u
+                    let crow = cbase + (c0 + t) * pa.cd
+                    let on = j < DN_CHUNK_C * dw && t < valid
+                    qv[it] = on ? float2(conv[crow + kh * ds + d], conv[crow + kh * ds + d + 1u]) : float2(0.0)
+                    kv[it] = on ? float2(conv[crow + pa.kd + kh * ds + d], conv[crow + pa.kd + kh * ds + d + 1u]) : float2(0.0)
+                }
+                for [unroll] (it in range(8)) {
+                    let j = tid + uint(it) * 128u
+                    if (j < DN_CHUNK_C * dw) {
+                        let at = (j / dw) * QS + j % dw
+                        let qp = split_pair(qv[it])
+                        qhi[at] = qp.x
+                        qlo[at] = qp.y
+                        let kp = split_pair(kv[it])
+                        khi[at] = kp.x
+                        klo[at] = kp.y
+                    }
+                }
+            }
+            if (tid == 0u) {   // the gates: the log decay's inclusive prefix (held past `valid`) and its exp
+                var acc_g = 0.0
+                for (t in range(int(DN_CHUNK_C))) {
+                    let tu = uint(t)
+                    if (tu < valid) {
+                        acc_g += aa * softplus(smalls[pa.g_off + (pa.row0 + c0 + tu) * pa.nvh + h] + dtb)
+                    }
+                    prefix[t] = acc_g
+                    egs[t] = exp(acc_g)
+                }
+            } elif (tid >= 32u && tid < 32u + DN_CHUNK_C) {
+                let t = tid - 32u
+                bts[t] = t < valid ? sigmoid_f32(smalls[pa.beta_off + (pa.row0 + c0 + t) * pa.nvh + h]) : 0.0
+            }
+            barrier()
+            // the four products of the chunk, one a subgroup: K S and Q S (16 x VS over ds), K K^T and Q K^T (16 x 16 over ds)
+            {
+                let nks = int(ds / 16u)
+                if (sg == 0u) {
+                    tile_product(1, 0, 8, int(QS), 0, 0, 8, int(QS), nks, 0, int(FS))
+                } elif (sg == 1u) {
+                    tile_product(0, 0, 8, int(QS), 0, 0, 8, int(QS), nks, int(DN_CHUNK_C * FS), int(FS))
+                } elif (sg == 2u) {
+                    tile_product(1, 0, 8, int(QS), 1, 0, 8, int(QS), nks, int(2u * DN_CHUNK_C * FS), int(FS))
+                } else {
+                    tile_product(0, 0, 8, int(QS), 1, 0, 8, int(QS), nks, int(3u * DN_CHUNK_C * FS), int(FS))
+                }
+            }
+            barrier()
+            // delta = beta (v - decay K S) as [v][t] pairs; decay Q S in place; beta A strictly below the diagonal in place; P on and below it
+            if (sg == 0u) {
+                for [unroll] (e in range(4)) {   // a lane four [v][t] pairs: rows t, t + 1 of column v
+                    let j = lane * 4u + uint(e)
+                    let v = j / 8u
+                    let t = (j % 8u) * 2u
+                    let crow0 = cbase + (c0 + t) * pa.cd + 2u * pa.kd + h * ds + v0 + v
+                    let vv0 = t < valid ? conv[crow0] : 0.0
+                    let vv1 = t + 1u < valid ? conv[crow0 + pa.cd] : 0.0
+                    let d0 = bts[t] * (vv0 - egs[t] * stage[t * FS + v])
+                    let d1 = bts[t + 1u] * (vv1 - egs[t + 1u] * stage[(t + 1u) * FS + v])
+                    let dp = split_pair(float2(d0, d1))
+                    dhi[v * TS + t / 2u] = dp.x
+                    dlo[v * TS + t / 2u] = dp.y
+                }
+            } elif (sg == 1u) {
+                for [unroll] (e in range(8)) {
+                    let idx = lane * 8u + uint(e)
+                    let at = DN_CHUNK_C * FS + (idx / 16u) * FS + idx % 16u
+                    stage[at] = egs[idx / 16u] * stage[at]
+                }
+            } elif (sg == 2u) {
+                for [unroll] (e in range(8)) {
+                    let idx = lane * 8u + uint(e)
+                    let r = idx / 16u
+                    let c = idx % 16u
+                    let at = 2u * DN_CHUNK_C * FS + r * FS + c
+                    stage[at] = (c < r && r < valid) ? bts[r] * stage[at] * exp(prefix[r] - prefix[c]) : 0.0
+                }
+            } else {
+                for [unroll] (e in range(4)) {
+                    let idx = lane * 8u + uint(e) * 2u
+                    let r = idx / 16u
+                    let c = idx % 16u
+                    let at = 3u * DN_CHUNK_C * FS + r * FS + c
+                    let p0 = (c <= r && r < valid) ? stage[at] * exp(prefix[r] - prefix[c]) : 0.0
+                    let p1 = (c + 1u <= r && r < valid) ? stage[at + 1u] * exp(prefix[r] - prefix[c + 1u]) : 0.0
+                    let pp = split_pair(float2(p0, p1))
+                    phi[r * TS + c / 2u] = pp.x
+                    plo[r * TS + c / 2u] = pp.y
+                }
+            }
+            // k transposed, [d][t] at eight words a row over the spent q rows: a lane's consecutive d read consecutive words
+            i = tid
+            while (i < ds * 8u) {
+                let d = i % ds
+                let tp = i / ds
+                let w0 = khi[(2u * tp) * QS + d / 2u]
+                let w1 = khi[(2u * tp + 1u) * QS + d / 2u]
+                let l0 = klo[(2u * tp) * QS + d / 2u]
+                let l1 = klo[(2u * tp + 1u) * QS + d / 2u]
+                let shf = (d & 1u) * 16u
+                qhi[d * 8u + tp] = ((w0 >> shf) & 0xFFFFu) | (((w1 >> shf) & 0xFFFFu) << 16u)
+                qlo[d * 8u + tp] = ((l0 >> shf) & 0xFFFFu) | (((l1 >> shf) & 0xFFFFu) << 16u)
+                i += 128u
+            }
+            barrier()
+            // T = (I + beta A)^-1 row by row, two rows a subgroup on its lane halves and a lane a column, the pivots walked from the diagonal down: T[r][j] = -A[r][j] - sum over j < p < r of T[r][p] A[p][j], the lane's A column in registers, the row's pairs off the lane pair
+            {
+                let half = lane >> 4u
+                let col = lane & 15u
+                var acol : float[16]
+                for [unroll] (p in range(int(DN_CHUNK_C))) {
+                    acol[p] = stage[2u * DN_CHUNK_C * FS + uint(p) * FS + col]
+                }
+                for (rr in range(2)) {   // the fifteen pivots walked on every lane under a predicate: a converged shuffle chain on both lane halves
+                    let r = int(sg) * 4 + rr * 2 + int(half)
+                    let ru = uint(r)
+                    var x = col == ru ? 1.0 : (col < ru ? -acol[r] : 0.0)
+                    for [unroll] (pi in range(15)) {
+                        let p = 15 - pi
+                        let pu = uint(p)
+                        let xp = subgroupShuffle(x, half * 16u + pu)
+                        if (pu < ru && col < pu) {
+                            x -= xp * acol[p]
+                        }
+                    }
+                    let xn = subgroupShuffle(x, half * 16u + ((col + 1u) & 15u))
+                    if ((col & 1u) == 0u) {
+                        let tp = split_pair(float2(x, xn))
+                        thi[ru * TS + col / 2u] = tp.x
+                        tlo[ru * TS + col / 2u] = tp.y
+                    }
+                }
+            }
+            barrier()
+            // solved = T delta ([t][v])
+            if (sg == 0u) {
+                tile_product(2, 0, 0, int(TS), 2, 0, 0, int(TS), 1, 0, int(FS))
+            }
+            barrier()
+            // solved as [v][t] pairs for P solved, and scaled to the chunk's end for the state update
+            if (sg == 0u) {
+                let gend = prefix[valid - 1u]
+                for [unroll] (e in range(4)) {
+                    let j = lane * 4u + uint(e)
+                    let v = j / 8u
+                    let t = (j % 8u) * 2u
+                    let s2 = float2(stage[t * FS + v], stage[(t + 1u) * FS + v])
+                    let sp = split_pair(s2)
+                    dhi[v * TS + t / 2u] = sp.x
+                    dlo[v * TS + t / 2u] = sp.y
+                    let gp = split_pair(float2(s2.x * exp(gend - prefix[t]), s2.y * exp(gend - prefix[t + 1u])))
+                    ghi[v * TS + t / 2u] = gp.x
+                    glo[v * TS + t / 2u] = gp.y
+                }
+            }
+            barrier()
+            // o = base o + P solved ([t][v], sg 0); the state update's (solved decay-to-end)^T K blocks, [v][d] over d (every subgroup)
+            if (sg == 0u) {
+                tile_product(3, 0, 0, int(TS), 2, 0, 0, int(TS), 1, 0, int(FS))
+            }
+            {
+                var d = sg * 16u
+                while (d < ds) {
+                    tile_product(4, 0, 0, int(TS), 3, int(d * 8u), 0, 8, 1, int(UP0 + d), int(US))
+                    d += 64u
+                }
+            }
+            barrier()
+            {
+                let gend = egs[valid - 1u]
+                for [unroll] (e in range(2)) {
+                    let idx = tid * 2u + uint(e)
+                    let r = idx / 16u
+                    let c = idx % 16u
+                    if (r < valid) {
+                        orows[pa.o_off + (pa.row0 + c0 + r) * pa.di + h * ds + v0 + c] = stage[DN_CHUNK_C * FS + r * FS + c] + stage[r * FS + c]
+                    }
+                }
+                i = tid
+                while (i < VS * dw) {   // the state advanced on its transposed layout: the pair's value times the chunk's decay plus the update
+                    let v = i / dw
+                    let w = i % dw
+                    let at = v * QS + w
+                    let u = float2(stage[UP0 + v * US + 2u * w], stage[UP0 + v * US + 2u * w + 1u])
+                    let sp = split_pair(join_pair(shi[at], slo[at]) * gend + u)
+                    shi[at] = sp.x
+                    slo[at] = sp.y
+                    i += 128u
+                }
+            }
+            barrier()
+            ci = 0u
+            while (ci < pa.cap_n) {   // the checkpoint after this chunk's last row, in the state's own [d][v] layout
+                let rec = pa.cap_rec + ci * 2u
+                if (caps[rec] == c0 + valid) {
+                    let cb = caps[rec + 1u] + pa.cap_state_off + h * ds * ds + v0
+                    i = tid
+                    while (i < VS * dw) {
+                        let v = i / dw
+                        let w = i % dw
+                        let s2 = join_pair(shi[v * QS + w], slo[v * QS + w])
+                        capst[cb + (2u * w) * ds + v] = s2.x
+                        capst[cb + (2u * w + 1u) * ds + v] = s2.y
+                        i += 128u
+                    }
+                }
+                ci++
+            }
+            c0 += valid
+        }
+        barrier()
+        i = tid
+        while (i < VS * dw) {
+            let v = i / dw
+            let w = i % dw
+            let s2 = join_pair(shi[v * QS + w], slo[v * QS + w])
+            state[sbase + (2u * w) * ds + v] = s2.x
+            state[sbase + (2u * w + 1u) * ds + v] = s2.y
+            i += 128u
+        }
+    }
+}
+
+//! the window's chunked scan on the KHR tiles (`DnScanChunkT` above; the CUDA home stamps its own `DnScanChunkCuT`)
+[vk_dispatch(name = "dn_scan_chunk_cls", grid = "wgs", params = "wgs : int64")]
+class DnScanChunk : DnScanChunkT {
+    [spirv_kernel(local_size_x = 128, name = "dn_scan_chunk_cls_spv"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-dn-block")]
+    def run {
+        dn_scan_chunk_body()
+    }
+}
+
 //! a capture's conv history into its checkpoint row (`DnCapTailT`, the template both discrete homes stamp)
 [vk_dispatch(name = "dn_cap_tail_cls", grid = "wgs", params = "wgs : int64")]
 class DnCapTail : DnCapTailT {
@@ -1499,6 +1869,33 @@ class FaKhrH256F16 : FaH256T {
     }
 }
 
+//! the gated flash tile at head 256 (`FaH256T` under `GATED`, the template the CUDA home stamps too), the KHR arm: the Qwen3.5 / Qwen3.6 attention shape off cm2
+[vk_dispatch(name = "fa_khr_h256_g_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256G : FaH256T {
+    override KHR = true
+    typedef OT = float
+    override GATED = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
+//! ... its f16-out twin (`FaH256T` under `GATED` and `OUT16`): the store lands the `wo` feed plane
+[vk_dispatch(name = "fa_khr_h256_g_f16_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
+class FaKhrH256GF16 : FaH256T {
+    override KHR = true
+    typedef OT = float16
+    override OUT16 = true
+    override GATED = true
+
+    [spirv_kernel(local_size_x = 128)]
+    def run {
+        fa_body()
+    }
+}
+
 [vk_dispatch(name = "fa_khr_h256_cap_cls", kernel = "run", family = "fa_khr_cls", grid = "wgs", params = "wgs : int64")]
 class FaKhrH256Cap : FaH256T {
     override KHR = true
@@ -1555,9 +1952,6 @@ def private fa_stamp_refuse(khr : bool; hs : int64; gated, cap, sink, f16, bidir
     if (bidir && hs != 64l && hs != 128l) {
         panic("vk flash: the bidirectional stamps serve head sizes 64 and 128 alone")
     }
-    if (khr && gated) {
-        panic("vk flash: the KHR flash tile has no gated stamp")
-    }
     if (khr && hs == 96l) {
         panic("vk flash: the KHR flash tile has no head-96 stamp (its lane map walks the head in 64-wide halves)")
     }
@@ -1577,7 +1971,7 @@ def private fa_stamp_refuse(khr : bool; hs : int64; gated, cap, sink, f16, bidir
 
 //! every flash stamp's stem, four a form - cm2 f32, KHR f32, cm2 f16, KHR f16 - over the forms h64, h128, h256, h512, gated h256,
 //! capped h256, the h64 sink, the h64 and h128 bidirectional twins and h96 (cm2 alone); `-` where a form has no such stamp
-let private FA_STAMPS = "fa_cm2_h64 fa_khr_h64 fa_cm2_h64_f16 fa_khr_h64_f16 fa_cm2_h128 fa_khr_h128 fa_cm2_h128_f16 fa_khr_h128_f16 fa_cm2_h256 fa_khr_h256 fa_cm2_h256_f16 fa_khr_h256_f16 fa_cm2_h512 fa_khr_h512 fa_cm2_h512_f16 fa_khr_h512_f16 fa_cm2_h256_g - fa_cm2_h256_g_f16 - fa_cm2_h256_cap fa_khr_h256_cap fa_cm2_h256_cap_f16 fa_khr_h256_cap_f16 fa_cm2_h64_sink fa_khr_h64_sink fa_cm2_h64_sink_f16 fa_khr_h64_sink_f16 fa_cm2_h64_bidir fa_khr_h64_bidir - - fa_cm2_h128_bidir fa_khr_h128_bidir - - fa_cm2_h96 - fa_cm2_h96_f16 -"
+let private FA_STAMPS = "fa_cm2_h64 fa_khr_h64 fa_cm2_h64_f16 fa_khr_h64_f16 fa_cm2_h128 fa_khr_h128 fa_cm2_h128_f16 fa_khr_h128_f16 fa_cm2_h256 fa_khr_h256 fa_cm2_h256_f16 fa_khr_h256_f16 fa_cm2_h512 fa_khr_h512 fa_cm2_h512_f16 fa_khr_h512_f16 fa_cm2_h256_g fa_khr_h256_g fa_cm2_h256_g_f16 fa_khr_h256_g_f16 fa_cm2_h256_cap fa_khr_h256_cap fa_cm2_h256_cap_f16 fa_khr_h256_cap_f16 fa_cm2_h64_sink fa_khr_h64_sink fa_cm2_h64_sink_f16 fa_khr_h64_sink_f16 fa_cm2_h64_bidir fa_khr_h64_bidir - - fa_cm2_h128_bidir fa_khr_h128_bidir - - fa_cm2_h96 - fa_cm2_h96_f16 -"
 
 //! the flash stamp's ordinal in FA_STAMPS, once the refusals passed
 def private fa_stamp_key(khr : bool; hs : int64; gated, cap, sink, f16, bidir : bool) : int {
@@ -4898,168 +5292,49 @@ def f16_gemm_enc(khr : bool; raw : VkCommandBuffer; var h : VkHaz; var s : VkDes
     }
 }
 
-struct F32GemmArgs {
-    n : uint        //! K: the columns multiplied, a 32-multiple (the slab pads a row to 32 with zeros)
-    d : uint        //! M: the weight rows, the output width
-    rows : uint     //! N: the positions
-    woff : uint     //! the weight rows' element base in w
-    wstride : uint  //! the weight row stride (elements)
-    boff : uint     //! the bias row's element base in b (the BIAS stamp)
-    xoff : uint     //! the x rows' element base
-    xstride : uint  //! the x row stride (elements)
-    yoff : uint     //! the y rows' element base
-    ystride : uint  //! the y row stride (elements)
-}
-
-let F32G_TP = 64u            //! the f32 tile's positions per workgroup
-let F32G_TD = 64u            //! ... and weight rows
-let F32G_BK = 32u            //! the K step staged per pass
-let F32G_LD = F32G_BK + 1u   //! the stage row stride: the step plus one of pad, so a column read spreads the banks
-
-//! y[rows x d] = x[rows x n] w[d x n]^T in f32 with every product carried by one mad in k order - the exact
-//! feed the TTS front end needs (its outputs round to integer durations, its F0 drives a phase): no
-//! coopmat, no f16 staging, workgroup tiles of 64 positions x 64 rows, each invocation four positions by
-//! four rows; the BIAS stamp adds the bias row at the store
-[ |> template_struct_instance]
-class template F32GemmT {
-    @template_constant BIAS : bool = false
-    @ssbo @binding = 0 @role = "weight" w : array<float>
-    @ssbo @binding = 1 x : array<float>
-    @ssbo @binding = 2 y : array<float>
-    @ssbo @binding = 3 @role = "weight" @template_gate = BIAS b : array<float>
-    @push_constant pa : F32GemmArgs
-    @workgroup xs : float[int(F32G_TP * F32G_LD)]
-    @workgroup ws : float[int(F32G_TD * F32G_LD)]
-
-    //! stage slot `s` (row s / BK, k s % BK) of the x rows from `p0` at step `kb`; zero past the rows or past n
-    def stage_x(p0, kb, s : uint) {
-        let row = s / F32G_BK
-        let kk = s % F32G_BK
-        var v = 0.0
-        if (p0 + row < pa.rows && kb + kk < pa.n) {
-            v = x[pa.xoff + (p0 + row) * pa.xstride + kb + kk]
-        }
-        xs[row * F32G_LD + kk] = v
-    }
-
-    //! ... and of the weight rows from `o0`; zero past d or past n
-    def stage_w(o0, kb, s : uint) {
-        let row = s / F32G_BK
-        let kk = s % F32G_BK
-        var v = 0.0
-        if (o0 + row < pa.d && kb + kk < pa.n) {
-            v = w[pa.woff + (o0 + row) * pa.wstride + kb + kk]
-        }
-        ws[row * F32G_LD + kk] = v
-    }
-
-    //! the stage of one 32-wide K step: 64 x rows and 64 w rows, eight slots of each per invocation
-    def stage(p0, o0, kb, tid : uint) {
-        var s = tid
-        while (s < F32G_TP * F32G_BK) {
-            stage_x(p0, kb, s)
-            stage_w(o0, kb, s)
-            s += 256u
-        }
-    }
-
-    //! one output, the bias row added on the BIAS stamp; a position or a row past the extent stores nothing
-    def store(p, o : uint; v : float) {
-        if (p < pa.rows && o < pa.d) {
-            var out = v
-            static_if (BIAS) {
-                out += b[pa.boff + o]
-            }
-            y[pa.yoff + p * pa.ystride + o] = out
-        }
-    }
-
-    //! position p's four rows from o
-    def store4(p, o : uint; v0, v1, v2, v3 : float) {
-        store(p, o, v0)
-        store(p, o + 1u, v1)
-        store(p, o + 2u, v2)
-        store(p, o + 3u, v3)
-    }
-
+//! the f32 tile on the template both discrete homes stamp (`F32GemmT`)
+[vk_dispatch(name = "f32_gemm_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class F32Gemm : F32GemmT {
     [spirv_kernel(local_size_x = 256)]
     def run {
-        let tid = gl_LocalInvocationID.x
-        let dgroups = max((pa.d + F32G_TD - 1u) / F32G_TD, 1u)
-        let p0 = (gl_WorkGroupID.x / dgroups) * F32G_TP
-        let o0 = (gl_WorkGroupID.x % dgroups) * F32G_TD
-        let tp = (tid / 16u) * 4u
-        let to = (tid % 16u) * 4u
-        var a00 = 0.0
-        var a01 = 0.0
-        var a02 = 0.0
-        var a03 = 0.0
-        var a10 = 0.0
-        var a11 = 0.0
-        var a12 = 0.0
-        var a13 = 0.0
-        var a20 = 0.0
-        var a21 = 0.0
-        var a22 = 0.0
-        var a23 = 0.0
-        var a30 = 0.0
-        var a31 = 0.0
-        var a32 = 0.0
-        var a33 = 0.0
-        var kb = 0u
-        while (kb < pa.n) {
-            stage(p0, o0, kb, tid)
-            barrier()
-            var kk = 0u
-            while (kk < F32G_BK) {
-                let x0 = xs[tp * F32G_LD + kk]
-                let x1 = xs[(tp + 1u) * F32G_LD + kk]
-                let x2 = xs[(tp + 2u) * F32G_LD + kk]
-                let x3 = xs[(tp + 3u) * F32G_LD + kk]
-                let w0 = ws[to * F32G_LD + kk]
-                let w1 = ws[(to + 1u) * F32G_LD + kk]
-                let w2 = ws[(to + 2u) * F32G_LD + kk]
-                let w3 = ws[(to + 3u) * F32G_LD + kk]
-                a00 = mad(x0, w0, a00)
-                a01 = mad(x0, w1, a01)
-                a02 = mad(x0, w2, a02)
-                a03 = mad(x0, w3, a03)
-                a10 = mad(x1, w0, a10)
-                a11 = mad(x1, w1, a11)
-                a12 = mad(x1, w2, a12)
-                a13 = mad(x1, w3, a13)
-                a20 = mad(x2, w0, a20)
-                a21 = mad(x2, w1, a21)
-                a22 = mad(x2, w2, a22)
-                a23 = mad(x2, w3, a23)
-                a30 = mad(x3, w0, a30)
-                a31 = mad(x3, w1, a31)
-                a32 = mad(x3, w2, a32)
-                a33 = mad(x3, w3, a33)
-                kk++
-            }
-            barrier()
-            kb += F32G_BK
-        }
-        let p = p0 + tp
-        let o = o0 + to
-        store4(p, o, a00, a01, a02, a03)
-        store4(p + 1u, o, a10, a11, a12, a13)
-        store4(p + 2u, o, a20, a21, a22, a23)
-        store4(p + 3u, o, a30, a31, a32, a33)
+        f32_gemm_body()
     }
 }
 
-[vk_dispatch(name = "f32_gemm_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
-class F32Gemm : F32GemmT {}
-
+//! the f32 tile with the bias row added at the store (`F32GemmT`)
 [vk_dispatch(name = "f32_gemm_b_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
 class F32GemmB : F32GemmT {
     override BIAS = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        f32_gemm_body()
+    }
 }
 
-//! the f32 tile's workgroup count over rows x d
-def f32_gemm_wgs(rows, d : int64) : int64 => ((rows + int64(F32G_TP) - 1l) / int64(F32G_TP)) * ((d + int64(F32G_TD) - 1l) / int64(F32G_TD))
+//! the f32 tile over the file's bf16 rows as stored (`F32GemmT`'s `BF16W` arm): the gemma-4 vision towers' stem, tail and exact-lane blocks
+[vk_dispatch(name = "f32_gemm_bf16_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class F32GemmBf16 : F32GemmT {
+    override BF16W = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        f32_gemm_body()
+    }
+}
+
+//! the f32 tile over the file's bf16 rows with the bias row added at the store (`F32GemmT`)
+[vk_dispatch(name = "f32_gemm_bf16_b_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class F32GemmBf16B : F32GemmT {
+    override BIAS = true
+    override BF16W = true
+
+    [spirv_kernel(local_size_x = 256)]
+    def run {
+        f32_gemm_body()
+    }
+}
+
 
 //! the PL-BERT embedding sum, the text encoder's word rows and the nearest-x2 upsample on the row gather both homes stamp
 [vk_dispatch(name = "tts_row_gather_cls", kernel = "run", grid = "total/256", params = "total : int64")]
@@ -7675,16 +7950,17 @@ def vt_gemm_groups(d, rows : int64) : int64 {
 struct VtTile {
     v : int
     tc : int64
+    fmt : int    //! the weight format slot the tile decodes: 0 (the q8 slot) the q8 planes, else a kq lane seat's K-quant member on the cm2 tiles
 }
 
-def vt_tile(cm2 : bool; width, rows : int64) : VtTile {
+def vt_tile(cm2 : bool; width, rows : int64; fmt : int = int(KqFmt.q8)) : VtTile {
     if (cm2) {
-        return VtTile(v = 0, tc = cm2_tile_cols(width, rows))
+        return VtTile(v = 0, tc = cm2_tile_cols(width, rows), fmt = fmt)
     }
-    return VtTile(v = q8_batch_cls_variant(q8_batch_tile_for(width, rows), q8_batch_aligned(width, rows)), tc = 0l)
+    return VtTile(v = q8_batch_cls_variant(q8_batch_tile_for(width, rows), q8_batch_aligned(width, rows)), tc = 0l, fmt = fmt)
 }
 
-def vt_tile_ensure(t : VtTile) : bool => t.tc > 0l ? cm2_cls_ensure(int(KqFmt.q8), t.tc) : q8_batch_cls_ensure(t.v)
+def vt_tile_ensure(t : VtTile) : bool => t.tc > 0l ? cm2_cls_ensure(t.fmt, t.tc) : q8_batch_cls_ensure(t.v)
 
 def vt_tile_groups(t : VtTile; width, rows : int64) : int64 => t.tc > 0l ? cm2_tiles_at(width, rows, t.tc) : vt_gemm_groups(width, rows)
 
@@ -7728,7 +8004,7 @@ def vt_tile_rows(t : VtTile; rows : int64) : int64 => t.tc == 256l ? round_up(ro
 def vt_tile_cls_set(t : VtTile; wq, ws : uint64; wqb, wsb : int64; meta : uint64; meta_bytes : int64; xh : uint64; xh_bytes : int64;
                     xq, xs : uint64; xq_elems : int64; xbit : uint; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
     if (t.tc > 0l) {
-        return cm2_cls_set(int(KqFmt.q8), t.tc, fixed_array(wq, ws, meta, xh, y), fixed_array(wqb, wsb, meta_bytes, xh_bytes, y_bytes),
+        return cm2_cls_set(t.fmt, t.tc, fixed_array(wq, ws, meta, xh, y), fixed_array(wqb, wsb, meta_bytes, xh_bytes, y_bytes),
             fixed_array(0u, 0u, 0u, xbit, ybit))
     }
     return q8_batch_cls_set(t.v, fixed_array(wq, ws, meta, xq, xs, y), fixed_array(wqb, wsb, meta_bytes, xq_elems, xq_elems / kq_elems(KqFmt.q8) * 4l, y_bytes),
@@ -7737,7 +8013,7 @@ def vt_tile_cls_set(t : VtTile; wq, ws : uint64; wqb, wsb : int64; meta : uint64
 
 def vt_tile_enc(raw : VkCommandBuffer; var h : VkHaz; t : VtTile; var s : VkDescriptorSet; var pc : BatchArgs; groups : int64) {
     if (t.tc > 0l) {
-        cm2_cls_enc(int(KqFmt.q8), t.tc, raw, h, s, pc, groups)
+        cm2_cls_enc(t.fmt, t.tc, raw, h, s, pc, groups)
     } else {
         q8_batch_cls_enc(t.v, raw, h, s, pc, groups)
     }

@@ -1,17 +1,19 @@
 # dasLLAMA tests - Pinned Gates Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture
-doc: `../ARCHITECTURE.md`. Planned work: `../followup_general.md`.
+docs: `../ARCHITECTURE.md`, `../ARCHITECTURE_CELL_BARS.md`. Planned work: `../followup_general.md`.
 
-A cell is one `t |> run` subtest, or a `[test]` function that runs no subtest, and owns the asserts
-of every helper it calls. A pinned test cell is a cell the pinned set lists, or any cell of a file
+A cell is as `REVIEW.md` (beside this file) defines it. A pinned test cell is a cell the pinned set lists, or any cell of a file
 the pinned set lists whole - a file entry, one naming the file and no cell - in the set before the
 diff or after it, and the pinned set is the only test of whether a cell is one; a named-cell entry names a `[test]`
 function and pins every cell that function runs. The pinned set, one entry a line, each with what it
 must keep holding:
 
 - `test_run_suites.das` must hold the per-PR split, the folder census, the area tables, the
-  `--exclude` and `--only` filters, the `--shard` partition, the reach plan behind `--changed` -
+  `--exclude` and `--only` filters, the `--shard` partition, the `--batch` chunking (`child_chunks`:
+  `per` files a child in order, an area run's image file and every `cant_` / `failed_` / `invalid_`
+  file alone) and the batch dry run (a batch child's `START` line carrying `--together`, `--batch 1`
+  one `--test` child a file), the reach plan behind `--changed` -
   which test files each kind of changed path runs, every `MODULE_WITNESSES` row and
   `LLM_CORE_WITNESSES` naming only census files, and every witness row's module existing with a
   `MODULE_AREAS` row that holds `llm` -, the children's module-cache folder, and the
@@ -24,8 +26,10 @@ must keep holding:
   sits in a subfolder), the fixture compare (`prefix_match_len` / `fixture_ok`: a flipped last id
   red under the strict form and held under the half-span one, a flip inside the first half red
   under both), `fetch_models --convert`'s route (`convert_route`) and quantize mint steps
-  (`mint_steps`), and the board fetch (`board_provenance`) holding every file the board sweeps read
-  and no off-board row and no on-box parity oracle (`tts_oracle*`).
+  (`mint_steps`), the board fetch (`board_provenance`) holding every file the board sweeps read
+  and no off-board row and no on-box parity oracle (`tts_oracle*`), and the companion contract: a
+  companion two rows pin (each row's cell consumes it) carries one provenance - url, bytes,
+  sha256 - on both, and the provenance view holds it once.
 - `test_metal_float_a_gate.das` must hold the MSL emitter's refusal of a float A operand (the
   activation input) to `tmm2d_q8u_f32` in a kernel that lacks `[metal_kernel(float_a_ok=true)]`,
   the error naming the FLOAT A operand, and the same kernel compiling under that annotation.
@@ -63,6 +67,13 @@ must keep holding:
   - `b32_mm_split_gate` on every per-32 format's split-K tensor stamps (half and f32 activations, one
     and four 64-wide shares, the 16-row stamp) and `b32_mm_base_split_gate` on its simdgroup base
     split stamp, each through the partial-plane reduce and bit for bit against the CPU product.
+  - the affine members' rows (mlx4, mlx8, mlx4b, mlx8b, mlx6b) on the fixture the engine's own block dequant
+    reads back bit for bit: `moe_gemv_gate` (the shared-x and the per-slot forms), `b32_gemv_gate`,
+    `b32_mm_gate` and `moe_mulmm_b32_gate` (the routed base, the split twins and the tall pair) exact
+    against the CPU product, `moe_b32_rows_gate` and `b32_mvb_gate` (two-row and K-split) bit for bit
+    the one-stream / one-row dispatches, and `b32_dense_twins`; and `moe_gemv_gate`'s wide rows exact on
+    every `B32_MOE_WIDE_FMTS` member (shared-x, per-slot with an odd row past the last pair, a stride
+    and a tail under batch streams).
 - `test_metal_prefill_parity.das`'s `test_metal_prefill_kq_tail` cell must hold every stocked
   K-quant, grid and per-32 short window's served form - the row-batched GEMV peel past the whole
   tiles and the split stamps of a window under one tile, the 16-row split stamps on a window of 16
@@ -74,7 +85,8 @@ must keep holding:
   calls, at the bar each gate sets; and by name: its token-table gathers bit for bit:
   `embed_q8_gate`, `embed_b32_gate` on q51, iq4nl32, q4032 and q5032 at 96 wide, at 2048 wide
   past a whole other table's blocks, and at a lead off a superblock boundary (the bind's block
-  skip), `embed_kq_gate` on every K-quant format it lists, and `embed_f32_gate` past a lead of
+  skip), and on the affine members at whole 64-groups (128 and 2048 wide, a lead six blocks past
+  the bind), `embed_kq_gate` on every K-quant format it lists, and `embed_f32_gate` past a lead of
   foreign floats; the residual seam's `add_rms_gate` on every stamp at every shipped width, 5376
   and 8192 past the slab among them; and `cls_select_gate` at a wide, a narrow and the served
   vocab: the ids at or above the row's K-th largest logit and their logits exact against the host
@@ -171,7 +183,7 @@ must keep holding:
   `test_vkd_gemv_ncol`, `test_vkd_q8_gemv_gu_n`, `test_vkd_q8_gemv_pleact`, `test_vkd_act_family`,
   `test_vkd_moe_routing`, `test_vkd_dn_family`, `test_vkd_hc_seams`, `test_vkd_hc_rows`,
   `test_vkd_ple_side`, `test_vkd_f16_gemm_khr`, `test_vkd_fa_cm2`, `test_vkd_fa_khr`,
-  `test_vkd_fa_khr_h256_softcap`, `test_vkd_da_attn`, `test_vkd_da_attn_rqk`, `test_vkd_da_attn_bw`,
+  `test_vkd_fa_khr_h256_softcap`, `test_vkd_fa_khr_h256_gated`, `test_vkd_da_attn`, `test_vkd_da_attn_rqk`, `test_vkd_da_attn_bw`,
   `test_vkd_moe_gather_row`, `test_vkd_combine_row`, `test_vkd_kq_batch_family`,
   `test_vkd_emb_gather_family` and `test_vkd_nv4_cm2_batch` cells - the census's evidence for the
   classes no zoo row dispatches - must hold each class against its CPU oracle at the bar the cell
@@ -231,12 +243,18 @@ change; a diff adding a cell to a file with a file entry adds to that entry each
 asserts that the entry does not name.**
 An axis is one distinct behaviour the cell asserts - an output form, a refusal path, an argument's
 order; a new input row is an axis gained only where it runs a kernel stamp, an output form or a
-branch of the kernel or its router that no earlier row of the cell ran.
+branch of the kernel or its router that no earlier row of the cell ran. An assert added inside a
+gate of an entry that holds every kernel gate the cell calls is covered by that clause, and needs
+no item of its own.
 
 **A diff that widens a pinned test cell's tolerance, swaps its comparison for a looser one,
 rewrites an expected value its entry ties to an outside source (a document, a checked-in table, a
 knob list) to a value that source does not state, drops its input, or drops a `run.das` suite
-listing that reaches it is a defect - fix the code that fails the cell instead.**
+listing that reaches it is a defect - fix the code that fails the cell instead; a bar shown
+mis-derived is re-derived and ledgered in `../ARCHITECTURE_CELL_BARS.md#rederived-cell-bars`.
+A comparison that changes because the contract it held changed on purpose - a rule document or
+the data model now says so - is not a loosening where the same change rewrites the cell's entry to
+the new contract and names the rule or document that states it.**
 
 **A diff that removes a pinned test cell's assert while the code it checks stays adds to the same
 cell, in the same change, an assert that holds the same values to an equal or tighter bound, with
@@ -248,13 +266,14 @@ replacement's output to the deleted assert's bound or tighter, with its control,
 testing the replacement, or names in the old cell's pinned-set entry the pinned cell that already
 asserts the replacement's output to that bound.**
 
-**A diff that adds a cell or an assert whose expected value must be kept in step with something
-maintained outside the cell - a value the cell restates as a literal or a copied condition, or
-reads from an oracle dump, a truth cache or another expected-value file under `models_dir()` that
-it does not build itself, never a value the cell's own claim defines - or
-that a checked-in table (the model table in `../README.md`, or a list of kernel names whose
-coverage note names a test cell as each one's evidence) names as its evidence, adds the cell
+**A diff that adds a cell or an assert whose expected value must keep step with something
+maintained outside the cell - a value an outside source can change while no sha, row or tag in
+this repository changes, restated as a literal or a copied condition or read from an
+expected-value file under `models_dir()` the cell does not build (an oracle dump, a truth cache),
+never a value the cell's own claim defines - or
+that a checked-in table (`../README.md`'s model table, a kernel list whose coverage note names a
+cell as each kernel's evidence) names as its evidence, adds the cell
 carrying it to the pinned set in the same change** - as a named cell, or, when the new cell leaves
 every cell of its file pinned, by replacing the file's named cells with one file entry naming what
-it pins. A new entry in an existing cell's expectation list is not a new assert, and an assert
-comparing against a `../dasllama/` constant by name keeps nothing in step.
+it pins. A new entry in an existing cell's expectation list is not a new assert; a `../dasllama/`
+constant compared by name keeps nothing in step.

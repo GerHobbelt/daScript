@@ -56,6 +56,23 @@ def private pf_qkv6(l : int64) : bool => qkv6_of(g_rd.layers[l])
 def private qkv6_of(L : RLayer) : bool => pf_f16_feed(L.fq) && pf_f16_feed(L.fk) && pf_f16_feed(L.fv)
 [arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
 def private pf_gu6(l : int64) : bool => g_env_vulkan.vk_f16_ffn && pf_f16_feed(g_rd.layers[l].f1) && pf_f16_feed(g_rd.layers[l].f3)
+
+var private g_dn_chunk_announced = false
+
+//! the chunked scan serves the window's recurrent layers: the knob on and the KHR tiles present; the form announced once, with why not
+def private vk_dn_chunk_on : bool {
+    let on = g_env_vulkan.dn_chunk != 0l && khr_kq_tile_on() && ensure_dn_scan_chunk_cls()
+    announce_dn_chunk(on) if (!g_dn_chunk_announced)
+    return on
+}
+
+[cold_path]
+def private announce_dn_chunk(on : bool) {
+    g_dn_chunk_announced = true
+    let form = on ? "the chunked form" : (g_env_vulkan.dn_chunk == 0l ? "a token at a time (DASLLAMA_DN_CHUNK=0)" : "a token at a time (no KHR cooperative-matrix tile at subgroup 32)")
+    to_log(LOG_INFO, "dasLLAMA vulkan tier: the window's deltanet scan: {form}\n")
+}
+
 //! the down GEMM's feed: the hidden rows as f16 where the tile admits the plane and the FFN lever leaves the group on it (off it the rows quantize to the Q8 blocks the CPU chain uses)
 [arch(at="../ARCHITECTURE_RUNTIME.md#activation-scale-lattice")]
 def private pf_dn6(l : int64) : bool => g_env_vulkan.vk_f16_ffn && pf_f16_feed(g_rd.layers[l].f2)
@@ -342,6 +359,12 @@ def private pf_dn_layer_sets(l, dim, cd, di : int64) {
         fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
         fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, DN_WS_BYTES, PF_CAP_WORDS * 4l, snap_bytes),
         fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+    if (vk_dn_chunk_on()) {
+        L.pf_dn_scan_chunk_set = set_dn_scan_chunk_cls(
+            fixed_array(g_rd.pf_dnconv, dn0.state_dev, smalls_dev, g_gpu.dn_ws_dev, g_rd.pf_cap_dev, snap_dev),
+            fixed_array(np * cd * 4l, dn0.slot_state_bytes * long_length(L.dn), smalls_bytes, DN_WS_BYTES, PF_CAP_WORDS * 4l, snap_bytes),
+            fixed_array(VHZ_DNC, VHZ_DNST, VHZ_DNSM, VHZ_DNWS, 0u, VHZ_DNSM))
+    }
     L.pf_dn_captail_set = set_dn_cap_tail_cls(
         fixed_array(g_rd.pf_dnqkv, smalls_dev, g_rd.pf_cap_dev, snap_dev),
         fixed_array(np * cd * 4l, smalls_bytes, PF_CAP_WORDS * 4l, snap_bytes),
@@ -460,7 +483,11 @@ def private dn_window_parts_enc(raw : VkCommandBuffer; var h : VkHaz; var L : RL
             beta_off = uint(DN_SM_BETA), g_off = uint(DN_SM_G), a_off = uint(DN_SM_A), dt_off = uint(DN_SM_DT),
             o_off = uint(DN_O_OFF), di = uint(di), region_state_base = uint(st.state_byte_off / 4l), row0 = uint(ws.row0),
             cap_n = uint(wc.n), cap_rec = uint(wc.rec), cap_state_off = uint(L.snap_off / 4l))
-        enc_dn_scan_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
+        if (vk_dn_chunk_on()) {
+            enc_dn_scan_chunk_cls(raw, h, L.pf_dn_scan_chunk_set, pcs, dn_scan_chunk_wgs(nvh, ds, DN_CHUNK_VS))
+        } else {
+            enc_dn_scan_cls(raw, h, L.pf_dn_scan_set, pcs, dn_scan_wgs(nvh, ds))
+        }
         if (wc.n > 0l) {
             let img = int(st.ring_image_bytes / 4l)
             let cur = g_rd.pf_dn_cur[ws.region]
@@ -1237,6 +1264,7 @@ def private pf_setup {
     let sinks = g_rd.has_sinks   //! the sink stamps take every flash layer of a sink model (its heads are 64 wide, the stamps' one size)
     g_rd.pf_facm2 = false
     g_rd.pf_fakhr = false
+    var chunked_why : table<string; int64>   //! why each layer took the chunked pair, by count - the load-time lines below
     for (L in g_rd.layers) {
         continue if (L.recurrent)
         L.pf_fa = fa_dev && fa_cm2_serves(L.hs, L.attn_cap, gated_stamp)
@@ -1251,6 +1279,8 @@ def private pf_setup {
             fakhr_hs |> insert(L.hs)
         } else {
             chunked_hs |> insert(L.hs)
+            let why = pf_chunked_why(fa_dev || fakhr_dev, L.hs, L.attn_cap, gated_stamp)
+            chunked_why[why] = (chunked_why?[why] ?? 0l) + 1l
         }
     }
     let fa128s = pf_fa128s() && key_exists(chunked_hs, 128l)
@@ -1278,7 +1308,7 @@ def private pf_setup {
         && (!key_exists(fa_hs, 512l) || fa_stamp_pair_ensure(false, 512l, false, false, false, any_f16_feed))
         && (!key_exists(fakhr_hs, 64l) || fa_stamp_pair_ensure(true, 64l, false, false, sinks, any_f16_feed))
         && (!key_exists(fakhr_hs, 128l) || fa_stamp_pair_ensure(true, 128l, false, false, false, any_f16_feed))
-        && (!key_exists(fakhr_hs, 256l) || fa_stamp_pair_ensure(true, 256l, false, false, false, any_f16_feed))
+        && (!key_exists(fakhr_hs, 256l) || fa_stamp_pair_ensure(true, 256l, gated_stamp, false, false, any_f16_feed))
         && (!any_khr_cap || fa_stamp_pair_ensure(true, 256l, false, true, false, any_f16_feed))
         && (!key_exists(fakhr_hs, 512l) || fa_stamp_pair_ensure(true, 512l, false, false, false, any_f16_feed))
         && (!sinks || long_length(chunked_hs) == 0l)   //! the sink rides the flash tiles alone: a sink model whose layer fell to the chunked pair declined at the sink upload
@@ -1293,6 +1323,10 @@ def private pf_setup {
     if (g_rd.pf_fakhr) {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: KHR flash attention armed ({long_length(fakhr_hs)} head size(s), {kvq ? "the block-codec mirrors' f16 shadow" : "native f16 mirrors"}; {long_length(chunked_hs)} on the chunked pair)\n")
     }
+    for (k, v in keys(chunked_why), values(chunked_why)) {   //! one line a reason, whether or not any layer armed a tile
+        to_log(LOG_INFO, "dasLLAMA vulkan tier: {v} attention layer(s) on the chunked pair, off the flash tiles: {k}\n")
+    }
+    delete chunked_why
     delete fa_hs
     delete fakhr_hs
     delete chunked_hs
@@ -2295,6 +2329,15 @@ def private pf_run_hc(x_batch : array<float>; cos_batch : array<float>; side : a
 [hot_path, arch(at="../ARCHITECTURE_GPU_VULKAN_HC.md#hc-window-chain")]
 def vk_rdec_prefill_hc(x_batch : array<float>; cos_batch : array<float>; side : array<float>; npos, pos0 : int64; var logits : array<float>; experts : RdecHostExpertsRowsFn) {
     pf_run_hc(x_batch, cos_batch, side, npos, pos0, logits, experts)
+}
+
+//! why an attention layer takes the chunked pair instead of a flash tile: no tile on the device at all (no cooperative matrix at
+//! a width the tiles run at, the tile knob off, or no f16 feed), a softcap off an ungated 256 head, a gated head off 256, or a head size no stamp serves
+def private pf_chunked_why(tile_dev : bool; hs : int64; cap : float; gated : bool) : string {
+    return "no flash tile on this device" if (!tile_dev)
+    return "the softcap off an ungated 256 head" if (cap != 0.0 && (gated || hs != 256l))
+    return "a gated head off 256" if (gated && hs != 256l)
+    return "head size {hs}"
 }
 
 [arch(at="../ARCHITECTURE_GPU_SHARED_ATTN.md#vk-kv-tq4-basis"), arch(at="../ARCHITECTURE_GPU_VULKAN_WINDOW.md#vk-prefill-segments")]

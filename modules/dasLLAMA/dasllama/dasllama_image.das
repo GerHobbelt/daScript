@@ -40,7 +40,7 @@ require dasllama/dasllama_gemm_schema   // the q8 block geometry the mint's zero
 // WhisperModel.enc) contribute their planes under dotted names ("enc.fblob"); string-array
 // fields ride the meta blob via serialize_strings — raw string pointers can't be planes.
 
-let IMAGE_VERSION = 54   // the plane table carries the nv4 slot (NVFP4)
+let IMAGE_VERSION = 60   // the n-gram table's rows a shard (ngram_shard_rows) beside its type
 
 //! The metal (blob-only) flavor's identity tag: q8 planes ride the 34B block_q8_0 blob and the
 //! kq scale planes their GPU forms (convert_model_to_metal_blob) — flavors are per-config and
@@ -279,6 +279,26 @@ def register_image_family_tag(tag : string; config_free : bool = false) {
     if (config_free && !has_value(g_config_free_tags, tag)) {
         g_config_free_tags |> push(tag)
     }
+}
+
+var private g_flavor_lane : table<string; string>   //! a GPU flavor's image tag -> the lane it serves (`#tower-dev-block`)
+
+//! Register `tag` as a GPU flavor of the lane `lane` (`#tower-dev-block`): a family tag of its own - config-free, unless a CPU
+//! backend lays planes of its image - and a named image baked under it serves wherever `lane` is asked for
+def register_image_flavor_tag(tag, lane : string; config_free : bool = true) {
+    register_image_family_tag(tag, config_free)
+    g_flavor_lane |> insert(tag, lane)
+}
+
+//! The lane a baked family tag serves: a GPU flavor's lane, else the tag itself (`#tower-dev-block`)
+def image_tag_lane(tag : string) : string => g_flavor_lane?[tag] ?? tag
+
+//! The tag a named `.dlim` at `path` loads under where the caller asks for the lane `lane`: its baked tag where that is `lane` or
+//! one of `lane`'s GPU flavors, else `lane` - whose identity check then names the mismatch
+def named_image_tag(path, lane : string) : string {
+    let baked = image_family_tag(path)
+    return baked if (image_tag_lane(baked) == lane)
+    return lane
 }
 
 //! The same registration with a function answering ``layout_fingerprint`` of the family's
@@ -814,6 +834,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.emb_fmt)
     arch |> serialize_raw(t.ple_emb_fmt)
     arch |> serialize(t.site_scale)
+    arch |> serialize(t.exps_scale)
     arch |> serialize_raw(t.router_off)
     arch |> serialize_raw(t.shexp_gate_off)
     arch |> serialize_raw(t.moe_router_scale_off)
@@ -862,6 +883,7 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.ngram_type)
     arch |> serialize_raw(t.ngram_rows)
     arch |> serialize_raw(t.ngram_row_bytes)
+    arch |> serialize_raw(t.ngram_shard_rows)
     arch |> serialize_raw(t.ple_key_off)
     arch |> serialize_raw(t.ple_val_off)
     arch |> serialize_raw(t.ple_nkey_off)
@@ -870,8 +892,9 @@ def serialize_image_meta(var arch : Archive; var t : Model) {
     arch |> serialize_raw(t.ple_conv_off)
 }
 
-//! the 4 deliberate skips: blocks, blob_scaled, image_map, image_bytes; the plane table counts as ONE field.
-let IMAGE_META_FIELDS = 85 + 4
+//! the 6 deliberate skips: blocks, blob_scaled, image_map, image_bytes, ngram_map, ngram_map_bytes (the image holds the table
+//! itself); the plane table counts as ONE field.
+let IMAGE_META_FIELDS = 87 + 6
 
 // the tokenizer's tripwires: the SentencePiece backend's six serialized meta fields + its three
 // derived tables (lookup, pair_merge, bkey_id); the BPE backend's eight (merge_rank rides as the
@@ -1244,6 +1267,7 @@ def private streamed_q_planes() : array<string> {
     names |> push("q4032q")
     names |> push("q5032q")
     names |> push("mxq")
+    names |> push_from([for (f in [KqFmt.mlx4, KqFmt.mlx8, KqFmt.mlx4b, KqFmt.mlx8b, KqFmt.mlx6b]); "{f}q"])
     return <- names
 }
 
@@ -1353,8 +1377,11 @@ def private vk_mint_gather_hook(fmt : int; woff, n, rows, slice_rows, mr, kgroup
         }
         vk_mint_zero_view(f, woff, n * rows)
     }
-    if (f == KqFmt.nv4) {   // the view's planes sit rebased: the plane's per-tensor scale rides under the rebased key
-        g_vk_mint_job_view.site_scale[site_scale_key(f, woff - g_vk_mint_view_rebase)] = site_scale(*g_vk_mint_streamed_model, f, woff)
+    if (f == KqFmt.nv4) {
+        for (sl in range64(rows / slice_rows)) {
+            let at = woff + sl * slice_rows * n
+            g_vk_mint_job_view.site_scale[site_scale_key(f, at - g_vk_mint_view_rebase)] = site_scale(*g_vk_mint_streamed_model, f, at)
+        }
     }
     layout_gather_dispatch(g_vk_mint_job_view, f, woff - g_vk_mint_view_rebase, n, rows, slice_rows, mr, kgroup, wbias, wq, ws, disk)
     return true
@@ -1385,7 +1412,7 @@ def private vk_mint_zero_view(f : KqFmt; woff, n : int64) {
 def private vk_mint_extra_bytes(t : Model; jobs : array<FillJob>) : uint64 {
     var planar = 0l
     if (empty(jobs)) {   // no streaming plan: the quant halves are whole in RAM
-        planar += long_length(t.qblob) + long_length(t.q51q) + long_length(t.iq4nl32q) + long_length(t.q4032q) + long_length(t.q5032q) + long_length(t.mxq)
+        planar += long_length(t.qblob) + long_length(t.q51q) + long_length(t.iq4nl32q) + long_length(t.q4032q) + long_length(t.q5032q) + long_length(t.mxq) + mlx_plane_bytes(t).q
         for (p in t.kq) {
             planar += long_length(p.q)
         }
@@ -1394,7 +1421,7 @@ def private vk_mint_extra_bytes(t : Model; jobs : array<FillJob>) : uint64 {
             planar += max(stream_plane_bytes(t, jobs, fname), 0l)
         }
     }
-    planar += long_length(t.qscales) * 4l + long_length(t.qscales16) * 2l + long_length(t.q51s) + long_length(t.iq4nl32s) + long_length(t.q4032s) + long_length(t.q5032s) + long_length(t.mxs)
+    planar += long_length(t.qscales) * 4l + long_length(t.qscales16) * 2l + long_length(t.q51s) + long_length(t.iq4nl32s) + long_length(t.q4032s) + long_length(t.q5032s) + long_length(t.mxs) + mlx_plane_bytes(t).s
     for (p in t.kq) {
         planar += long_length(p.s)
     }
@@ -1785,6 +1812,18 @@ def load_image(path : string; var t; tag : string = ""; quant : string = "q8") :
     }
     if (parse_image(base, msize, path, t, tag, quant)) {
         vk_image_source_set(path, int64(g_parsed_vkblob.off), int64(g_parsed_vkblob.bytes))
+        static_if (typeinfo safe_has_field < ngram_tab > (t)) {
+            if (!g_env_engine.prefetch_image && long_length(t.ngram_tab) > 0l) {   //! the n-gram rows are random pages of the table: unread, each hard-faults
+                let ts_ng = ref_time_ticks()
+                var read = false
+                unsafe {
+                    read = prefetch_map(addr<void?>(t.ngram_tab[0]), uint64(long_length(t.ngram_tab)))
+                }
+                if (read) {
+                    to_log(LOG_INFO, "dasLLAMA image: n-gram table read ahead, {long_length(t.ngram_tab) >> 20l} MB in {get_time_usec(ts_ng) / 1000} ms\n")
+                }
+            }
+        }
         return true
     }
     unsafe(fmap_close(base, msize))
@@ -1947,6 +1986,20 @@ def private metal_derive_plane(var t : Model; name : string; var w : ImgWriter;
     return name == "qscales" || name == "qscales16" || name == "mblob"
 }
 
+var g_image_destination = ""   //! the one sink a mint under `with_image_destination` writes; "" = the lane's path beside the source
+
+//! Whether a mint writes the file at `img`: the lane's path under the save switch, or the destination the converter named.
+def image_sink_writes(img : string) : bool => img != "" && (image_save_enabled() || img == g_image_destination)
+
+//! Every mint inside `blk` writes its image to `out` alone; an empty `out` names no destination, and `blk` runs as any load does.
+[arch(at = "../ARCHITECTURE_IMAGE.md#image-destination")]
+def with_image_destination(out : string; blk : block<() : void>) {
+    let prev = g_image_destination
+    g_image_destination = out
+    invoke(blk)
+    g_image_destination = prev
+}
+
 //! The cold half of a cached load, for any carrier: turn the freshly-loaded `m` into its prepared image and put the image-served struct in `out`.
 //! With a target path the FILE is the handoff (`m` is dropped between write and map); without one the image is built in memory. `m` is spent.
 //! True only when the FILE was written: only then may the caller reap its lane.
@@ -1971,7 +2024,7 @@ def cache_via_image_staged(var st; var out; img : string; tag : string = ""; qua
 //! mapping. True only when the FILE was written: only then may the caller reap its lane.
 def cache_via_image_staged_hooked(var st; var out; img : string; extra : uint64; tag : string; quant : string;
                                   plane : block<(name : string; var w : ImgWriter; var sections : array<ImgSection>) : bool>) : bool {
-    if (img != "" && image_save_enabled()) {
+    if (image_sink_writes(img)) {
         let ts = ref_time_ticks()
         if (save_image_to_file(st, img, extra, tag, quant, layout_fingerprint(out), plane)) {
             map_written_image(st, out, img, tag, quant, ts)
@@ -1996,15 +2049,19 @@ def load_through_image(path, tag, who, source : string; carrier : auto(T);
         apply_box_profile_runtime()
         let ts_img = ref_time_ticks()
         var t = T()
-        if (!load_image(path, t, tag)) {
-            panic("dasLLAMA: '{path}' is not a prepared {who} image for this box/knobs (identity {image_identity(tag)}) - regenerate it from the {source}")
+        let named = named_image_tag(path, tag)
+        if (!load_image(path, t, named)) {
+            panic("dasLLAMA: '{path}' is not a prepared {who} image for this box/knobs (identity {image_identity(named)}) - regenerate it from the {source}")
         }
         to_log(LOG_INFO, "dasLLAMA: prepared {who} image mapped in {get_time_usec(ts_img) / 1000} ms - {path}\n")
         invoke(check, t, path)
         return <- t
     }
     var img = ""
-    if (g_env_engine.image) {
+    let to_destination = !empty(g_image_destination)
+    if (to_destination) {
+        img = g_image_destination
+    } elif (g_env_engine.image) {
         apply_box_profile_runtime()
         img = image_path_for(path, tag)
         let ts_img = ref_time_ticks()
@@ -2017,7 +2074,7 @@ def load_through_image(path, tag, who, source : string; carrier : auto(T);
         delete t
     }
     var built = T()
-    if (invoke(mint, img, built)) {
+    if (invoke(mint, img, built) && !to_destination) {
         dlim_gc_stale(path, tag)
     }
     invoke(check, built, img != "" ? img : path)
@@ -2067,7 +2124,7 @@ def delete_staging(var st) {
 
 def private cache_via_image_(var m; var out; img : string; tag : string; quant : string;
                              plane : block<(name : string; var w : ImgWriter; var sections : array<ImgSection>) : bool>) : bool {
-    if (img == "" || !image_save_enabled()) {
+    if (!image_sink_writes(img)) {
         if (!chunk_rail(m, out, "", 0ul, tag, quant, plane)) {
             out <- m   // nolint:PERF030 — `out` is the caller's fresh destination (the cache_via_image contract); m is spent
         }

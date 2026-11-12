@@ -8,8 +8,7 @@ A cell is one `t |> run` subtest, or a `[test]` function that runs no subtest, a
 of every helper it calls; a test file is a `.das` dastest runs - one holding a `[test]` function, or
 one whose `cant_`, `failed_` or `invalid_` prefix makes its compile the assertion. A gate function
 is a named function a cell of a `test_*_kernels.das` file calls to compare one kernel against its
-CPU oracle. A kernel class is a class that a GPU dispatch annotation - `[metal_dispatch]`,
-`[vk_dispatch]` or `[cuda_dispatch]` - compiles to a device kernel. A file's `CLAUDE.md` entry is
+CPU oracle. A file's `CLAUDE.md` entry is
 every `CLAUDE.md` clause stating a fact about the file (named with or without its `.das` suffix),
 one of its cells, or one of its gate functions, wherever in `CLAUDE.md` the clause sits; a brace
 list naming several files at once (`test_metal_{prefill,decode}_kernels`) or a suite roster states
@@ -24,36 +23,33 @@ A box fact is a condition one box or run mode meets and another does not: the de
 memory, whether the build carries a module (`typeinfo module_exists` or `typeinfo
 builtin_module_exists`), the value of an environment variable or runner flag the run reads, the
 value a tune companion returns (a function whose body is the winner the `[tune]` framework
-picked for this box), a host toolchain, or a stocked artifact's presence.
+picked for this box), a host toolchain, or a stocked artifact's presence. These definitions bind
+the `REVIEW_*.md` companions beside this file too. A kernel-unit cell, a kernel class and a CPU
+oracle are as `REVIEW_KERNEL_CELLS.md` (beside this file) defines them; an encoder is as
+`REVIEW_MEDIA_CELLS.md` (beside this file) defines it.
 
-**A kernel-unit cell - one in which test code outside a CPU oracle (the cell, a helper in its file
-or a `_*.das` helper module) dispatches a kernel class or calls a `../dasllama/dasllama_math*.das`
-kernel (a function writing an output buffer from operand buffers), directly or through a
-`../dasllama/` router whose only job is to pick which compiled form of that class or kernel runs -
-applies `REVIEW_KERNEL_CELLS.md` (beside this file) too, wherever the diff puts it.** A CPU oracle
-is the same computation in plain code in this folder; it may widen a quantized block to floats
-through a `../dasllama/` function and calls no other `../dasllama/` function.
+**A kernel-unit cell applies `REVIEW_KERNEL_CELLS.md` (beside this file) too, wherever the diff
+puts it.**
 
-**A diff that touches a test file or cell `REVIEW_PINNED_GATES.md` (beside this file) lists, or
-changes which `run.das` suites list one, applies that checklist too.**
+**A diff that touches a cell `REVIEW_PINNED_GATES.md` (beside this file) pins, or any cell of a
+file it pins whole, or changes which `run.das` suites list one, applies that checklist too.**
 
 **A diff that adds a cell or an assert whose expected value restates, or reads, something
 maintained outside the cell, or that a checked-in table names as its evidence, applies
 `REVIEW_PINNED_GATES.md` (beside this file) too.**
 
 **A cell that calls - in its own code or through a helper - a `../dasllama/` call that sets a
-module or process global a later load, route choice or kernel dispatch reads (a `set_*`,
-`enable_*`, `disable_*`, `pin_*`, `reset_*`, `restore_*`, `register_*`, `select_*_override` or
-`unset_*` call), or that passes a loader parameter choosing
+module or process global a later load, route choice or kernel dispatch reads (that property is
+the trigger, whatever the name; `set_*`, `enable_*`, `disable_*`, `pin_*`, `reset_*`,
+`restore_*`, `reinstall_*`, `register_*`, `unregister_*`, `select_*_override` and `unset_*` are
+the common spellings), or that passes a loader parameter choosing
 a family's serving lane (the q8 or float weight form the family runs), or whose claim depends on
 which route or serving lane runs it - a compare of a CPU run against a GPU run among them - applies
 `REVIEW_LANE_PINS.md` (beside this file) too.**
 
 **A cell that feeds, preprocesses, or asserts on media bytes an encoder consumes - pixels or
 audio samples - compares an encoder's output rows against a second source, or compares ASR
-transcripts, applies `REVIEW_MEDIA_CELLS.md` (beside this file) too.** An encoder is any stage
-of a vision tower, an audio tower or a speech synthesizer - never the language model that reads
-their rows.
+transcripts, applies `REVIEW_MEDIA_CELLS.md` (beside this file) too.**
 
 **Every PR runs `run.das -- --suite model-free`, and `run.das -- --changed` on a box with the
 models stocked (every file its `PLAN` line counts), plus every test here the change reaches -
@@ -68,11 +64,11 @@ that box in the PR body.** A reached cell run without the capability did not run
 capability selects.
 
 **A PR that adds a cell loading a model above the large tier (`LARGE_TIER_BYTES`,
-`_model_tier.das`), or changes something such a cell's result depends on, also runs that cell
-with `DASLLAMA_PARITY_FULL=1` set, on a box with the model stocked, through a `run.das` suite
-listing the cell's file - with `--arm` naming the cell when `run.das` accepts `--arm` for that
-suite - and names the box in the PR body.** A run without `DASLLAMA_PARITY_FULL=1` skips every
-such cell and passes.
+`_model_tier.das`), or whose change reaches such a cell, runs that cell under
+`DASLLAMA_PARITY_FULL=1` on a box with the model stocked - in a `run.das -- --changed` run whose
+`PLAN` holds the cell's file, or in a `run.das --suite` run listing the file, with `--arm` naming
+the cell where that suite takes `--arm` - and names the box in the PR body.** A run without
+`DASLLAMA_PARITY_FULL=1` skips every such cell and passes.
 
 **The `--changed` run a PR cites carries no `--exclude` and no `--only`; the one `--only` run a
 PR cites is the CUDA pass - `--changed --only <tokens>` under `DASLLAMA_GPU=1 DASLLAMA_CUDA=1`,
@@ -171,9 +167,9 @@ when it checks the image's mint, map or identity, including how a lane pin chang
 lane pin is a call that picks the weight form, the Metal tensor crowns - the pin that compiles a
 family's half-precision GEMM twins - or the CPU kernel backend a load serves on). A baking loader
 is any load call that writes a `.dlim` beside the model when `DASLLAMA_IMAGE` is unset, itself or
-through a loader it calls. A test that sets no `DASLLAMA_IMAGE=0` loads its media carrier in memory through the family's
-`stage_*` function paired with its `mint_*`, or through `cache_via_image_staged` with an empty
-image path.
+through a loader it calls. A test that sets no `DASLLAMA_IMAGE=0` loads its media carrier in
+memory through the family's `stage_*` function paired with its `mint_*`, or through
+`cache_via_image_staged` with an empty image path.
 
 **A predicate whose value the BOX decides (a device capability, a policy default) and that
 therefore cannot differ between two runs on one machine is never tested through its own

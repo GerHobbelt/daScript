@@ -189,7 +189,7 @@ endforeach()
 das_lane_dastest_target(run_tests_dasweb_playground COMMENT "Testing dasweb-playground" FILES ${_ci_dasweb_playground})
 
 set(_ci_dasllama_ladder)
-foreach(_s test_ladder_store test_ladder_config test_ladder_server)
+foreach(_s test_ladder_store test_ladder_config test_ladder_server test_deploy_caddy)
     list(APPEND _ci_dasllama_ladder utils/internal/dasllama-ladder/${_s}.das)
 endforeach()
 das_lane_dastest_target(run_tests_dasllama_ladder COMMENT "Testing dasllama-ladder" FILES ${_ci_dasllama_ladder})
@@ -268,6 +268,20 @@ add_custom_target(das_shipped_exes ALL
     ${_das_shipped_exe_copies}
     DEPENDS daslang
     COMMENT "Copying daslang beside itself as each shipped tool exe")
+
+if(NOT DAS_TESTS_DISABLED)
+    file(GLOB _lint_project_tests CONFIGURE_DEPENDS
+        ${PROJECT_SOURCE_DIR}/utils/lint/tests/module_cache/project_*.das)
+    foreach(_test ${_lint_project_tests})
+        get_filename_component(_name ${_test} NAME_WE)
+        add_test(NAME lint_${_name} COMMAND daslang
+            -no-module-cache ${PROJECT_SOURCE_DIR}/dastest/dastest.das --
+            --test ${_test} --failures-only)
+        set_tests_properties(lint_${_name} PROPERTIES LABELS "small"
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    endforeach()
+    add_dependencies(test-small daslang)
+endif()
 
 if(DAS_LLVM_DISABLED)
     return()

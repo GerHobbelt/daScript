@@ -9,7 +9,9 @@ require dasllama/dasllama_math_aarch64_neon   // registers "arm64-sdot" on arm64
 require ?llvm dasllama/dasllama_math_gen
 require ?das_metal dasllama/dasllama_metal_gemm   // registers the batch-only "metal" donor on Apple builds
 require ?vulkan dasllama/dasllama_math_vulkan     // registers the batch-only "vulkan" donor where dasVulkan builds
+require ?cuda dasllama/dasllama_math_cuda         // registers the batch-only "cuda" donor where dasCUDA builds
 require dasllama/dasllama_kqformat            // KqFmt + kq_fmt_stamp: the registry cell walks every format
+require ?vulkan dasllama/dasllama_env         // g_env_vulkan.vk_mac: the macOS decline's opt-out
 require daslib/enum_trait                     // for (f in type<KqFmt>)
 
 // The kernel-backend registry must self-populate at [init]: the portable Q8·Q8 backend is always
@@ -175,13 +177,13 @@ def test_kq_registries(t : T?) {
             let q8 <- kq_registries(KqTag_q8())
             t |> equal(length(q8.tile), 0, "control: q8 has no kq family (its tile family is the q8q8 one)")
         }
-        t |> run("kq_registries: every format but q8 and nv4 carries rm rows, one witness row per perm, keyed alike, the reference row first") @(t : T?) {
+        t |> run("kq_registries: every format but q8 carries rm rows, one witness row per perm, keyed alike, the reference row first") @(t : T?) {
             var fmts <- kq_family_fmts() $(regs : KqRegistries) => !empty(regs.rm_gemv)
             var members = 0
             for (_kf in type<KqFmt>) {
                 members++
             }
-            t |> equal(length(fmts), members - 2, "every format but q8 (its own rows type) and nv4 (no rm family) carries rm rows ({fmts})")
+            t |> equal(length(fmts), members - 1, "every format but q8 (its own rows type) carries rm rows ({fmts})")
             for (kf in fmts) {
                 var r <- kq_registries_of(kf)
                 t |> equal(length(r.rm_witness), length(r.rm_gemv), "{kf}: a witness row per rm perm")
@@ -341,6 +343,13 @@ def test_batch_only_backends_refuse_the_whole_seat(t : T?) {
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             t |> success(registered("vulkan") && kernel_backend_batch_only("vulkan"), "the vulkan donor registers batch-only")
+            if (get_platform_name() == "darwin" && !g_env_vulkan.vk_mac) {
+                t |> success(!kernel_backend_available_("vulkan"), "on macOS the vulkan donor declines before any probe unless DASLLAMA_VK_MAC asks")
+            }
+            donors++
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            t |> success(registered("cuda") && kernel_backend_batch_only("cuda"), "the cuda donor registers batch-only")
             donors++
         }
         if (donors > 0) {

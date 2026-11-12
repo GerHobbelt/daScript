@@ -3,6 +3,7 @@ options gen2
 module aot_cpp private
 
 require strings
+require math
 
 require daslib/match
 require daslib/strings_boost
@@ -2671,9 +2672,8 @@ class public CppAot : AstVisitor {
         if (val == -DBL_MIN) return "(-DBL_MIN)"
         if (val == DBL_MAX) return "DBL_MAX"
         if (val == -DBL_MAX) return "(-DBL_MAX)"
-        if (val != val) return "((double)NAN)"        // nolint:LINT007 — canonical IEEE-754 NaN test
-        if (val > DBL_MAX) return "((double)INFINITY)"
-        if (val < -DBL_MAX) return "((double)(-INFINITY))"
+        if (is_nan(val)) return "((double)NAN)"
+        if (!is_finite(val)) return val > 0lf ? "((double)INFINITY)" : "((double)(-INFINITY))"
         return "{val:.17e}"
     }
 
@@ -4338,12 +4338,9 @@ def registerAotCpp(var logs : StringBuilderWriter?; program : ProgramPtr; var co
         write(*logs, "\n#ifdef _MSC_VER\n#pragma optimize(\"\", off)\n#endif\n");
         write(*logs, "struct AotFunction \{ uint64_t hash; bool is_cmres; void * fn; vec4f (*wrappedFn)(Context*); \};\n");
         write(*logs, "static AotFunction functions[] = \{\n");
-        var listed : table<uint64>
         for (fn in fnn) {
             let is_cmres = fn.flags.copyOnReturn || fn.flags.moveOnReturn ? "true" : "false";
             let fn_name = aotFuncName(fn);
-            if (listed |> key_exists(fn.aotHash)) continue
-            listed |> insert(fn.aotHash)
             write(*logs, "    // {get_aot_hash_comment(fn)}\n");
             write(*logs, "    \{ {fn.aotHash}, {is_cmres}, (void*)&{fn_name}, &__wrap_{fn_name} \},\n");
         }

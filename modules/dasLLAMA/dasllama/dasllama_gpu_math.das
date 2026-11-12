@@ -260,6 +260,14 @@ let ACT_SILU = 0u
 let ACT_GELU = 1u   //! tanh-gelu
 let ACT_OAI = 2u    //! gpt-oss's clamped swiglu (`swiglu_oai`): the clamps and the +1 are the trained activation, not a guard
 
+//! the rows8 x table's index of row-major panel element `i` of a panel whose width is whole 32-blocks: physical column p of
+//! a block lands at k-slot 16 ((p >> 2) & 1) + 4 (p >> 3) + (p & 3), the inverse of the table's slot 4 kq + i at 8 kq + i,
+//! slot 16 + 4 kq + i at 8 kq + 4 + i
+def rows8_slot_at(i : uint) : uint => (i & 0xFFFFFFE0u) | (((i >> 2u) & 1u) << 4u) | (((i >> 3u) & 3u) << 2u) | (i & 3u)
+
+//! the rows8 token sums' index of column `col`'s 32-block in token row `row` ([blocks][8])
+def rows8_sum_at(col, row : uint) : uint => (col >> 5u) * 8u + row
+
 //! the act kernels' `act` word from a model's flags
 def act_code(oai, gelu : bool) : uint => oai ? ACT_OAI : (gelu ? ACT_GELU : ACT_SILU)
 
@@ -522,6 +530,14 @@ let ROUTER_LD = ROUTER_K4 + 1u   //! the stage's row stride in float4: the step 
 //! the router GEMM's workgroups over `npos` rows and `ne` router rows: one per 64 rows x 32 router rows
 def router_gemm_wgs(npos, ne : int64) : int64 => ((npos + int64(ROUTER_TP) - 1l) / int64(ROUTER_TP)) * ((ne + int64(ROUTER_TE) - 1l) / int64(ROUTER_TE))
 
+let F32G_TP = 64u            //! the f32 tile's positions per workgroup
+let F32G_TD = 64u            //! the f32 tile's weight rows per workgroup
+let F32G_BK = 32u            //! the K step staged per pass
+let F32G_LD = F32G_BK + 1u   //! the stage row stride: the step plus one of pad, so a column read spreads the banks
+
+//! the f32 tile's workgroup count over rows x d
+def f32_gemm_wgs(rows, d : int64) : int64 => ((rows + int64(F32G_TP) - 1l) / int64(F32G_TP)) * ((d + int64(F32G_TD) - 1l) / int64(F32G_TD))
+
 let DN_MAX_DS = 128l
 let DN_MAX_HEADS = 64l
 let DN_MAX_CD = 16_384l
@@ -561,6 +577,12 @@ def dn_scan_wgs(nvh, ds : int64) : int64 {
     let cpg = 4l * (32l / (ds / 16l))
     return nvh * ((ds + cpg - 1l) / cpg)
 }
+
+let DN_CHUNK_VS = 16u   //! the Vulkan chunked scan's state columns a workgroup: one fragment's width
+let DNC_V = 32u         //! the CUDA chunked scan's: two fragments' width over eight subgroups
+//! a head's state in `cols`-column slices, one workgroup each
+[arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]
+def dn_scan_chunk_wgs(nvh, ds : int64; cols : uint) : int64 => nvh * (ds / int64(cols))
 
 let DN_CONV_PB = 32u   //! the conv's positions per workgroup
 [arch(at="../ARCHITECTURE_GPU_SHARED_KERNELS.md#dn-discrete-kernels")]

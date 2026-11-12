@@ -22,8 +22,12 @@ require _tower_twin   // set_every_gpu_tower, the Vulkan twin's seat and instrum
 // Dumps: beside the models in gemma4-vision-oracle/ (mint_e2b.sh / mint_e4b.sh regenerate).
 // Bar: scale-relative - 16 blocks of bf16-weight GEMMs under summation-order drift cannot promise
 // gemma4uv's 2e-4; the logged maxdiff is the number.
-// The Vulkan cells (the tier-1 Vulkan rung, the twin, the E4B cell's Vulkan leg) skip on a build with
-// das_metal - the Metal driver owns the tower hooks there - and without a Vulkan device under DASLLAMA_GPU=1.
+// The discrete-home cells (the tier-1 rung on the serving discrete home, the twin, the E4B cell's device leg) run on the
+// serving discrete home: under the CUDA ask (DASLLAMA_CUDA=1 or set_gpu_home("cuda")) on the CUDA tower, else on the
+// Vulkan tower. The tier-1 rung and the twin skip under the ask without a CUDA device (`cuda_twin_seat`), else on a build
+// with das_metal - the Metal driver owns the tower hooks there -, without a Vulkan device under DASLLAMA_GPU=1 and without
+// the tower's tile family (`vulkan_twin_seat`); the E4B device leg has no seat on a das_metal build and skips where the
+// serving home's device does not stand up.
 
 let private TIER1_ABS = 2e-4
 let private TIER1_REL = 4e-3   // × token rms (≈0.75 on E2B) - the rung gemma4uv's GPU leg holds
@@ -143,7 +147,7 @@ def test_gemma4v_tier1_gpu(t : T?) {
             set_metal_tower(true)
             delete st
             delete tw
-            var twq <- mint_tower(mm, true)   //! in memory: a load under the pin would bake the q8 image beside the serving one
+            var twq <- mint_tower(mm, true, 0l, -1l, TowerDev.metal)   // in memory: a load under the pin would bake the q8 image beside the serving one
             var stq = Gemma4vState()
             tt |> success(twq.q8, "the q8 lane minted under the pin")
             q8_lane_served(tt, "q8 tower", twq.n_layer) $() : bool {
@@ -307,14 +311,15 @@ def test_gemma4v_tier1_q8(t : T?) {
             return
         }
         set_gemma4v_q8(true)   // pinned: on Apple builds the Metal tower's presence flips the default to the exact lane
-        var tw <- load_gemma4v_tower(mm)
         var inscope via_carrier <- load_vision_embedder(mm)
         tt |> equal(vision_exec_fmt(via_carrier), "q8", "the carrier stamps the q8 lane")
+        let knobs = gpu_knobs()
+        set_every_gpu_tower(false)   // a CPU-chain claim: the knob-off load takes the lane's CPU image (`#tower-dev-block`)
+        var tw <- load_gemma4v_tower(mm)
         set_gemma4v_q8(false)
         var inscope via_carrier_exact <- load_vision_embedder(mm)
         tt |> equal(vision_exec_fmt(via_carrier_exact), "f32", "the carrier stamps the exact lane")
         reset_gemma4v_q8()
-        set_every_gpu_tower(false)
         var st = Gemma4vState()
         tt |> success(tw.q8, "q8 lane loaded")
         tt |> success(length(tw.qblob) == tw.n_layer * tw.layer_w_stride, "qblob holds exactly the block GEMM set")
@@ -322,7 +327,7 @@ def test_gemma4v_tier1_q8(t : T?) {
         tt |> gate_encode(tw, st, "cb", 336, 336, "e2b.encode.cb336.log", TIER1_REL_Q8)
         tt |> gate_encode(tw, st, "green", 336, 336, "e2b.encode.green336.log", TIER1_REL_Q8)
         tt |> gate_encode(tw, st, "cb", 672, 336, "e2b.encode.cb672x336.log", TIER1_REL_Q8)
-        set_every_gpu_tower(true)
+        set_gpu_knobs(knobs)
         delete st
         delete tw
     }
@@ -331,16 +336,16 @@ def test_gemma4v_tier1_q8(t : T?) {
 let private POISON_BLOCK = 8l   //! the whole-tower input poison's block: mid-stack, so the zero rides the residual through half the chain
 
 //! a tower minted in memory from the staged planes under the lane pin (pinned, staged, the pin restored): `nl` blocks (0 = the
-//! file's count); `zero_block` >= 0 zeroes that block's q8 GEMM planes - the input poison of the device-side bars (q8 lane).
-//! Never `load_gemma4v_tower`, which bakes a `.dlim` under the pin.
-def private mint_tower(mm : string; q8 : bool; nl : int64 = 0l; zero_block : int64 = -1l) : Gemma4vTower
-    => mint_twin_tower(mm, q8, nl, zero_block, @@set_gemma4v_q8, @@reset_gemma4v_q8, @@stage_gemma4v_tower, @@mint_gemma4v_tower)
+//! file's count); `zero_block` >= 0 zeroes that block's q8 GEMM planes - the input poison of the device-side bars (q8 lane);
+//! `dev` the image flavor (`none` the CPU image). Never `load_gemma4v_tower`, which bakes a `.dlim` under the pin.
+def private mint_tower(mm : string; q8 : bool; nl : int64 = 0l; zero_block : int64 = -1l; dev : TowerDev = TowerDev.none) : Gemma4vTower
+    => mint_twin_tower(mm, q8, nl, zero_block, dev, @@set_gemma4v_q8, @@reset_gemma4v_q8, @@stage_gemma4v_tower, @@mint_gemma4v_tower)
 
 //! a canvas's device-side dump bar poisoned: the q8 tower with `POISON_BLOCK` zeroed must exceed the bar `logname` holds
 def private g4v_poison_leg(tt : T?; mm : string; kind : string; w, h : int; logname : string; bar_rms : float) {
     var o = OracleEncode()
     return if (!oracle_dump(tt, "gemma4-vision-oracle", logname, "its gemma4-vision-oracle mint script", o))
-    var twp <- mint_tower(mm, true, 0l, POISON_BLOCK)
+    var twp <- mint_tower(mm, true, 0l, POISON_BLOCK, serving_tower_dev(true))
     var stp = Gemma4vState()
     dump_poison_leg(tt, "gemma4v", kind, w, h, o, bar_rms, POISON_BLOCK, int(twp.proj_dim), TIER1_ABS, twp, stp) $(t; var s; planes; var out) => gemma4v_encode(t, s, planes, int64(w), int64(h), out)
     delete stp
@@ -350,29 +355,31 @@ def private g4v_poison_leg(tt : T?; mm : string; kind : string; w, h : int; logn
 //! the q8 lane's bar: the device runs the q8 chain's arithmetic with f16 weight scales and its own summation order
 [test]
 def test_gemma4v_tier1_vulkan(t : T?) {
-    t |> run("tier-1 Vulkan attempt vs the mtmd encode dumps (the q8 lane's bar)") @(tt : T?) {
+    t |> run("tier-1 attempt on the serving discrete home's tower ({serving_tower_dev(true)}) vs the mtmd encode dumps (the q8 lane's bar)") @(tt : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             let mm = path_join(models_dir(), "mmproj-gemma-4-E2B-it-bf16.gguf")
-            if (!model_available(tt, mm) || !vulkan_twin_seat(tt)) {
+            if (!model_available(tt, mm) || !discrete_twin_seat(tt)) {
                 return
             }
+            let knobs = gpu_knobs()
             set_every_gpu_tower(true)
-            var tw <- mint_tower(mm, true)
+            var tw <- mint_tower(mm, true, 0l, -1l, serving_tower_dev(true))
             var st = Gemma4vState()
             let fixtures = [(kind = "cb", w = 96, h = 96, log = "e2b.encode.cb96.log"),
                             (kind = "cb", w = 336, h = 336, log = "e2b.encode.cb336.log"),
                             (kind = "green", w = 336, h = 336, log = "e2b.encode.green336.log"),
                             (kind = "cb", w = 672, h = 336, log = "e2b.encode.cb672x336.log")]
             for (fx in fixtures) {
-                let s0 = vulkan_tower_stats()
+                let s0 = gpu_tower_counters(true)
                 let ran = gate_encode(tt, tw, st, fx.kind, fx.w, fx.h, fx.log, TIER1_REL_Q8)
                 if (ran) {
-                    device_leg_served(tt, "{fx.kind} {fx.w}x{fx.h}", s0, vulkan_tower_stats(), tw.n_layer, -1l)
+                    device_leg_served(tt, "{fx.kind} {fx.w}x{fx.h}", s0, gpu_tower_counters(true), tw.n_layer, -1l)
                 }
             }
             delete st
             delete tw
             g4v_poison_leg(tt, mm, "cb", 336, 336, "e2b.encode.cb336.log", TIER1_REL_Q8)
+            set_gpu_knobs(knobs)
         } else {
             tt |> skip("dasVulkan not present")
         }
@@ -384,15 +391,15 @@ def private twin_encode(tt : T?; tw : Gemma4vTower; var st : Gemma4vState; tw_ex
                         kind : string; w, h : int; mm : string; zero_block : int64 = -1l) {
     let planes <- make_planes(kind, w, h)
     twin_canvas(tt, "gemma4v", kind, w, h, 16l, "", tw, st, tw_exact, st_exact, zero_block,
-        $(zb) { return <- mint_tower(mm, true, tw.n_layer, zb) }) $(t; var s; var out) => gemma4v_encode(t, s, planes, int64(w), int64(h), out)
+        $(zb) { return <- mint_tower(mm, true, tw.n_layer, zb, serving_tower_dev(true)) }) $(t; var s; var out) => gemma4v_encode(t, s, planes, int64(w), int64(h), out)
 }
 
 [test, arch(at = "../ARCHITECTURE_GPU_TOWER_VULKAN_VISION.md#vk-vision-chains")]
 def test_gemma4v_vulkan_twin(t : T?) {
-    t |> run("the Vulkan chain vs the CPU q8 chain, and the exact lane served") @(tt : T?) {
+    t |> run("the serving discrete home's chain ({serving_tower_dev(true)}) vs the CPU q8 chain, and the exact lane served") @(tt : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
             let mm = path_join(models_dir(), "mmproj-gemma-4-E2B-it-bf16.gguf")
-            if (!model_available(tt, mm) || !vulkan_twin_seat(tt)) {
+            if (!model_available(tt, mm) || !discrete_twin_seat(tt)) {
                 return
             }
             var tw_exact <- mint_tower(mm, false)
@@ -429,7 +436,7 @@ def test_gemma4v_vulkan_twin(t : T?) {
             delete twxp
             delete st_exact
             delete tw_exact
-            vulkan_tower_shutdown()
+            serving_tower_shutdown(true)
         } else {
             tt |> skip("dasVulkan not present")
         }
@@ -449,6 +456,7 @@ def test_gemma4v_tier1_e4b(t : T?) {
         set_gemma4v_q8(false)
         var tw <- load_gemma4v_tower(mm)
         reset_gemma4v_q8()
+        let knobs = gpu_knobs()
         set_every_gpu_tower(false)
         var st = Gemma4vState()
         tt |> success(!tw.q8, "exact-plane lane")
@@ -480,18 +488,24 @@ def test_gemma4v_tier1_e4b(t : T?) {
             static_if (typeinfo builtin_module_exists(das_metal)) {
                 to_log(LOG_INFO, "E4B q8: das_metal on this build owns the tower hooks - the Vulkan leg has no seat\n")
             } else {
-                if (vulkan_tower_arms()) {
-                    set_vulkan_tower(true)
-                    let v0 = vulkan_tower_stats()
-                    let ran = gate_encode(tt, twq, stq, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_Q8)
+                if (serving_tower_device_up(true)) {
+                    set_serving_gpu_tower(true, true)
+                    var twv <- mint_tower(mm, true, 0l, -1l, serving_tower_dev(true))
+                    var stv = Gemma4vState()
+                    let v0 = gpu_tower_counters(true)
+                    let ran = gate_encode(tt, twv, stv, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_Q8)
                     if (ran) {
-                        device_leg_served(tt, "E4B q8", v0, vulkan_tower_stats(), twq.n_layer, -1l)
+                        device_leg_served(tt, "E4B q8", v0, gpu_tower_counters(true), twv.n_layer, -1l)
                     }
+                    delete stv
+                    delete twv
                     g4v_poison_leg(tt, mm, "cb", 336, 336, "e4b.encode.cb336.log", TIER1_REL_Q8)
+                } else {
+                    tt |> skip("no device stands up for the serving discrete home's tower ({serving_tower_dev(true)}) - the E4B q8 device leg")
                 }
             }
         }
-        set_every_gpu_tower(true)
+        set_gpu_knobs(knobs)
         delete stq
         delete twq
     }

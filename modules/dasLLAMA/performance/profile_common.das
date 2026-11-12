@@ -1174,7 +1174,12 @@ def asr_catalog() : array<AsrModelSpec> {   // nolint:STYLE038 — flat catalog 
                 url = "{HF}/cstr/gigaam-v3-GGUF/resolve/main/gigaam-v3-ctc-f16.gguf",
                 bytes = 448626752l, sha256 = "63cd48a032ffb9ca41238af8cb7d31d9d71cc3b02d2658f479d05a9fe6dc7412",
                 recipe = GIGAAM_RECIPE),
-                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q8_0.gguf", root = "llm", recipe = CRISPASR_Q8_RECIPE)]),
+                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q4_k.gguf", root = "llm",
+                url = "{HF}/cstr/gigaam-v3-GGUF/resolve/main/gigaam-v3-e2e-rnnt-q4_k.gguf",
+                bytes = 154393472l, sha256 = "d7ce1f45afa7b6abf3462310c06d1ace1b017cb0c26e99a9cc9099c9b8e45d6d",
+                recipe = GIGAAM_Q4K_RECIPE),
+                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q8_0.gguf", root = "llm", recipe = CRISPASR_Q8_RECIPE),
+                         ProvEntry(name = "gigaam-v3-e2e-rnnt-q4_k-mix-local.gguf", root = "llm", recipe = GIGAAM_KQ_MIX_RECIPE)]),
         AsrModelSpec(display = "Whisper tiny", das_model = "ggml-tiny.bin",
             das_mmproj = "", root = wroot, metal_served = true,
             refs <- [AsrRef(tool = "whisper-cli", handle = "ggml-tiny-q8_0.bin", exec_fmt = "q8_0"),
@@ -1257,6 +1262,7 @@ def private provenance_walk(spec_on : block<(s : ModelSpec) : bool>; companion_o
     var inscope aspecs <- asr_catalog()
     var out : array<ProvEntry>
     out |> reserve(length(specs) + length(aspecs) + 16)   // + a few companions per pinned spec
+    var inscope seen : table<string>   //! a companion two rows pin (each row's cell consumes it) is one entry: the first row's
     for (s in specs) {
         continue if (!invoke(spec_on, s))
         if (!empty(s.url) || !empty(s.recipe)) {
@@ -1264,7 +1270,8 @@ def private provenance_walk(spec_on : block<(s : ModelSpec) : bool>; companion_o
                 bytes = s.bytes, sha256 = s.sha256, recipe = s.recipe, quantize = s.quantize))
         }
         for (c in s.companions) {
-            if (invoke(companion_on, s, c)) {
+            if (invoke(companion_on, s, c) && !(seen |> key_exists(c.name))) {
+                seen |> insert(c.name)
                 out |> push(c)
             }
         }
@@ -1273,7 +1280,12 @@ def private provenance_walk(spec_on : block<(s : ModelSpec) : bool>; companion_o
         if (!empty(a.prov.name)) {
             out |> push(a.prov)
         }
-        out |> push_from(a.companions)
+        for (c in a.companions) {
+            if (!(seen |> key_exists(c.name))) {
+                seen |> insert(c.name)
+                out |> push(c)
+            }
+        }
     }
     return <- out
 }

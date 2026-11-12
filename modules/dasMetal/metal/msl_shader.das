@@ -1,5 +1,6 @@
 options gen2
 options indenting = 4
+options stack = 8388608
 
 // [metal_kernel] — lowers a class method to MSL text (mirrors dasGlsl's shader annotations; the
 // module-global surface mirrors dasSpirv's). `apply` DECLARES the companion globals (consumer code
@@ -58,8 +59,13 @@ class MetalKernel : AstFunctionAnnotation {
         }
         var err : array<string>
         var census : table<string>
-        var cfg = MslEmitConfig()
-        cfg.float_a_ok = args |> find_arg("float_a_ok") ?as tBool ?? false
+        let max_threads = args |> find_arg("max_threads")
+        if (!(max_threads is nothing) && (max_threads ?as tInt ?? 0) <= 0) {
+            errors := "[metal_kernel] `{func.name}`: max_threads must be a positive int"
+            return false
+        }
+        var cfg = MslEmitConfig(float_a_ok = args |> find_arg("float_a_ok") ?as tBool ?? false,
+                                max_threads = max_threads ?as tInt ?? 0)
         if (empty(args |> find_arg("name") ?as tString ?? "")) {
             cfg.kernel_name = kernel_derived_name(func)
         }

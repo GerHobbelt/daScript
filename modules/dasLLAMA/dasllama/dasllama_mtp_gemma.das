@@ -9,6 +9,7 @@ require dasllama/dasllama_common   // Model/Session, embed_row, the KV-cache row
 require dasllama/dasllama_gguf     // the container reader (+ f16_to_f32 through its public re-export)
 require dasllama/dasllama_math     // rmsnorm / geglu / softmax / rope_scaled_neox_tab
 require dasllama/dasllama_rope     // build_rope_tabs — the anchor's two RoPE class rows
+require dasllama/dasllama_convert  // dot_q8_blocks: the Q8_0 blob rows' dot
 require daslib/fio
 require daslib/strings_boost   // trim_suffix — the sidecar name stem
 require strings
@@ -114,23 +115,6 @@ struct private DrPlan {
 }
 
 // ===== sidecar discovery =====
-
-//! the stem before the trailing quant token, `-Q<digit>` or `-IQ<digit>` ("...-it-Q4_K_M" and "...-it-UD-IQ3_XXS" -> "...-it" and
-//! "...-it-UD"); no token = the whole stem
-def private quant_stem(stem : string) : string {
-    var cut = -1
-    peek_data(stem) $(d : array<uint8> const#) {
-        let n = length(d)
-        for (i in range(n)) {
-            continue if (int(d[i]) != '-')
-            let q = i + 1 < n && int(d[i + 1]) == 'I' ? i + 2 : i + 1
-            if (q + 1 < n && int(d[q]) == 'Q' && int(d[q + 1]) >= '0' && int(d[q + 1]) <= '9') {
-                cut = i
-            }
-        }
-    }
-    return cut < 0 ? stem : slice(stem, 0, cut)
-}
 
 //! The gemma-4 drafter sidecar beside `model_path` - `mtp-<stem>-Q8_0.gguf` for the quant stem, then for it without `-UD`,
 //! then the exact-name `mtp-<basename>`, each only an assistant's file (never a split NextN head), else "" - and never for a
@@ -483,23 +467,9 @@ def private gemma_drafter_sidecar_init {
 //! `boff`, against the first `n` floats of `x`.
 def dot_q8_blob(blob : array<uint8>; boff, row, n : int64; x : array<float>) : float {
     let nb = n / Q8_BLK_ELEMS
-    var acc = 0.0
     unsafe {
-        let bp = addr<uint8 const?>(blob[boff + row * nb * Q8_BLK_BYTES])
-        let xp = addr<float const?>(x[0])
-        for (b in range64(nb)) {
-            let bo = b * Q8_BLK_BYTES
-            let sc = f16_to_f32(uint(bp[bo]) | (uint(bp[bo + 1l]) << 8u))
-            let qp = reinterpret<int8 const?>(bp + bo + 2l)
-            let xo = b * Q8_BLK_ELEMS
-            var sub = 0.0
-            for (k in range64(Q8_BLK_ELEMS)) {
-                sub += float(qp[k]) * xp[xo + k]
-            }
-            acc += sub * sc
-        }
+        return dot_q8_blocks(addr<uint8 const?>(blob[boff + row * nb * Q8_BLK_BYTES]), nb, addr<float const?>(x[0]))
     }
-    return acc
 }
 
 // y[0..d) = W . x, W stored as d rows of n inputs in the 34-byte-block blob

@@ -158,7 +158,7 @@ struct ModelSpec {
     serve_vram_gb : float = 0.0     // advertised working-set hint, not a fit check
     serve_default : bool = false    // the one the getting-started path recommends
     serve_vision : string           // vision-tower companion NAME ("" = text only); [[serve_companion]] resolves it
-    serve_drafter : string          //! the assistant drafter companion NAME the server attaches beside the file ("" = none); [[serve_companion]] resolves it
+    serve_drafter : string          //! the drafter companion NAME the server serves the file with ("" = none): an assistant drafter it attaches beside the trunk, or a split NextN head it pins for the load where no adjacency rule names it; [[serve_companion]] resolves it
     serve_tts : bool = false        // a speech model of the served text-to-speech set ([[serve_tts_set]]); its packs ride the companions
     serve_mtp : string              //! the platforms ("metal", "vulkan", comma list) where the model's self-speculation measured a win at one stream (PERF_LEDGER.md); "" = the server's unset `mtp` decodes plain
     mlx_repo : string               //! the MLX checkpoint (HF repo) of the same model the board's mlx-lm reference leg runs on Apple boxes; "" = no MLX leg
@@ -409,10 +409,13 @@ let HF = "https://huggingface.co"   // shared with profile_common's asr_catalog 
 
 //! The q8 reference-carrier recipe: derived on-box by setup_asr_rig --refs (whisper.cpp
 //! quantize over the fp bin beside it); size varies with the quantize tool's build, so
-//! presence-gated, not sha-gated. fetch_models' --convert arm skips this string and
-//! CRISPASR_Q8_RECIPE: setup_asr_rig --refs derives both.
+//! presence-gated, not sha-gated. fetch_models' --convert arm skips this string,
+//! CRISPASR_Q8_RECIPE and GIGAAM_KQ_MIX_RECIPE: setup_asr_rig --refs derives them.
 let REF_Q8_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the fp bin beside it (whisper.cpp quantize q8_0); reference-side carrier, presence-gated"
 let CRISPASR_Q8_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the f16 GGUF beside it (CrispASR crispasr-quantize q8_0: the ten block GEMMs a layer, the rest copied); reference-side carrier, presence-gated"
+//! the quantize arguments of the GigaAM kq lane's mixed-member carrier: q4_k with the FF GEMMs overridden to Q6_K
+let GIGAAM_KQ_MIX_ARGS = "q4_k --tensor-type \"ff[12]\\.linear[12]\\.weight=q6_k\""
+let GIGAAM_KQ_MIX_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the f16 GGUF beside it (CrispASR crispasr-quantize {GIGAAM_KQ_MIX_ARGS}: Q4_K attention, Q6_K FF, Q8_0 conv pointwise) - the kq lane's mixed-member carrier (tests/test_gigaam.das, tests/test_audio.das); presence-gated"
 
 // The parakeet conversion rail is retired: ggml-org/parakeet-GGUF hosts the v3 bin
 // byte-identical to the canonical conversion (sha-verified), so v3 fetches like any
@@ -420,6 +423,7 @@ let CRISPASR_Q8_RECIPE = "derive: setup_asr_rig.das --refs quantizes it from the
 let PARAKEET_V2_NOTE = "historic nemo-venv conversion (rail retired); present only on boxes that converted it - v3 is the fetched carrier"
 //! the GigaAM v3 carriers' recipe: hosted f16 GGUFs, the top precision offered
 let GIGAAM_RECIPE = "fetched: cstr/gigaam-v3-GGUF, converted by CrispASR's models/convert-gigaam-to-gguf.py from salute-developers/GigaAM v3; Russian only, the e2e heads write cased, punctuated text; THIRD_PARTY_NOTICES.md (module root) carries the attribution"
+let GIGAAM_Q4K_RECIPE = "fetched: cstr/gigaam-v3-GGUF's q4_k file, CrispASR's crispasr-quantize over the f16 carrier (the attention and FF GEMMs Q4_K, the conv pointwise GEMMs Q8_0, the rest as the f16 file); serves on the kq lane as its own planes; THIRD_PARTY_NOTICES.md (module root) carries the attribution"
 let CANARY_ENC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv; encoder is a repack - sha canonical everywhere)"
 let CANARY_DEC_RECIPE = "convert: modules/dasLLAMA/harness/convert_canary_to_ggml.py over nvidia/canary-qwen-2.5b (nemo venv), then llama-quantize Q8_0 (a Q8_0 disk embedding lets the tied classifier serve cls_q8 on the Metal rail); bytes are per-arch (fp16 LoRA merge) - gate via asr_bench --text over jfk/jfk3/gb1 vs benchmarks/asr/canary_transcripts.expected"
 let TTS_HF = "{HF}/borisbat/dasllama-tts/resolve/9e6b0aa612bcb1473c5bd4ca129fb47ad1a69bc2"   //! the published set, commit-pinned
@@ -868,6 +872,7 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             mlx_repo = "mlx-community/Qwen3.8-27B-4bit", mlx_fmt = "4bit",
             url = "{HF}/ggml-org/Qwen3.8-27B-GGUF/resolve/0669b98607d47046c7c2b3f801011d54a08cfccf/Qwen3.8-27B-Q4_K_M.gguf",
             bytes = 18973870432l, sha256 = "31629f53165ab6a7dad8c9847dcfd1fdf55829dac1e6e748f4a68581b0033d34",
+            serve_drafter = "mtp-Qwen3.8-27B-Q8_0.gguf",
             // the split NextN head rides as a companion: the mtp suite's 3.8-27b fixture and the ruler load it as the trunk's last shard
             companions <- [
                 ProvEntry(name = "mtp-Qwen3.8-27B-Q8_0.gguf", root = "llm",
@@ -902,6 +907,10 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
             recipe = "llama-quantize --pure Qwen3.6-35B-A3B-BF16-00001-of-00002.gguf Qwen3.6-35B-A3B-MTP-IQ4_XS-pure.gguf IQ4_XS",
             bytes = 18951018528l, sha256 = "8296de4b5b62724ae7eac1cf005a65a2936f227ef2cafcee8d9bad0a25c4806c",
             serve_mtp = "vulkan"),
+        // the NVFP4 35B (tests/test_gpu_resident_moe_formats.das): RedHatAI's NVFP4 checkpoint through llama.cpp's converter - every Linear plane nv4 under its `.scale`, the norms, SSM parameters, convs and router gates in float
+        ModelSpec(file = "Qwen3.6-35B-A3B-NVFP4.gguf",
+            url = "{HF}/knoopx/Qwen3.6-35B-A3B-NVFP4-GGUF/resolve/b1bb81d83149a74fc9c7179b539a796d93f18820/Qwen3.6-35B-A3B-NVFP4.gguf",
+            bytes = 22499026048l, sha256 = "c1358e8808eb7695b364de30e84c415801656838392578250524c3b7fddd1906"),
         ModelSpec(file = "Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf", display = "Qwen3-Coder-30B",
             parity <- ev_qwen_count([moe_reference = true])),
         ModelSpec(file = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", display = "Qwen3-Coder-30B-q4k", quant_label = "q4_k_m",
@@ -917,11 +926,23 @@ def model_specs() : array<ModelSpec> {   // nolint:STYLE038 — flat model-set t
         // (ARCHITECTURE_GPU_VULKAN_HC.md), so the two homes measure different forms
         ModelSpec(file = "Qwen3.8-Flash-Next-GGUF/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
             display = "Qwen3.8-Flash-Next-iq4xs", quant_label = "iq4_xs", serve_mtp = "vulkan",
+            serve_drafter = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
             // the split NextN head (`shared`: its own Q8_0 routed experts inside) rides as a companion: the hc cells pin it as the trunk's head
             companions <- [
                 ProvEntry(name = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", root = "llm",
                     url = "{HF}/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
                     bytes = 2786568256l, sha256 = "5ff54097406a905cf3a724c709124ceb0e3e10235ee862298969e91c96fa96e6")],
+            parity <- ev_qwen_count([dn_chunked = true, moe_reference = true])),
+        // the UD file's single-format twin, 4.1 GB a token against 5.7 - the bandwidth-bound decode floor; the pack cell opens it beside the split NextN head
+        ModelSpec(file = "Qwen3.8-Flash-Next-GGUF/IQ4_XS-pure/Qwen3.8-Flash-Next-IQ4_XS-pure.gguf",
+            display = "Qwen3.8-Flash-Next-iq4xs-pure", quant_label = "iq4_xs", serve_mtp = "vulkan",
+            serve_drafter = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+            companions <- [
+                ProvEntry(name = "Qwen3.8-Flash-Next-GGUF/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf", root = "llm",
+                    url = "{HF}/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+                    bytes = 2786568256l, sha256 = "5ff54097406a905cf3a724c709124ceb0e3e10235ee862298969e91c96fa96e6")],
+            recipe = "llama-quantize --pure --tensor-type 'hc_(attn|ffn)_(down|up)=q8_0' --tensor-type 'output_hc_(down|up)=q8_0' --tensor-type 'ple_(key|value)=q8_0' --tensor-type 'indexer\\.(k|q)_proj=bf16' --tensor-type 'ssm_(alpha|beta)=f32' Qwen3.8-Flash-Next-GGUF/BF16/Qwen3.8-Flash-Next-BF16-00001-of-00008.gguf Qwen3.8-Flash-Next-GGUF/IQ4_XS-pure/Qwen3.8-Flash-Next-IQ4_XS-pure.gguf IQ4_XS",
+            bytes = 97515364448l, sha256 = "266607cefd0e10717ae4132c1ba069f39b82458b95ec476d8b2999d8af4e7086",
             parity <- ev_qwen_count([dn_chunked = true, moe_reference = true])),
         // the hyper-connection chain's micro carrier (Lynxpda's random-weight qwen4exp: hc 4, the PLE 3-gram side input,
         // 8 experts top-2, a NextN head) tests/test_gpu_resident_hc_micro.das holds whole; the published head rides as a

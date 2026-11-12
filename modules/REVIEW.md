@@ -1,7 +1,6 @@
 # Modules Code Review Checklist
 
-**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.** Architecture doc:
-`../CLAUDE.md`.
+**Read `REVIEW_COMMON.md` (repo root) first - its contract binds this checklist.**
 
 **Some module folders carry their own `REVIEW.md`; a diff applies the `REVIEW.md` of every folder
 between this one and each file it changes.** A `.das` or `.cpp` under this folder but outside
@@ -10,10 +9,9 @@ module `modules/<M>/` registers, or when every module it requires, `daslib/` asi
 under `modules/<M>/`. A `[test]` file under `modules/<M>/` also answers to
 `modules/<M>/tests/REVIEW.md` where that checklist exists.
 
-**A diff that changes a `.das` file declaring a function annotated with an annotation that a
-module under this folder registers and whose own name ends in `_kernel` or `_shader` - or a
-`.das` file such a file requires, directly or through other requires - applies
-`REVIEW_SHADER_EMITTERS.md` too.**
+**A diff that changes a `.das` file declaring a function carrying an annotation whose name ends
+in `_kernel` or `_shader` and that a module under this folder registers - or a `.das` file such
+a file requires, directly or through other requires - applies `REVIEW_SHADER_EMITTERS.md` too.**
 
 **A diff that changes a `.das` under this folder that the full `test_aot` binary compiles - a
 file in a `*_AOT_FILES` list of its module's `CMakeLists.txt` or an `AOT_*_MODULE_FILES` list of

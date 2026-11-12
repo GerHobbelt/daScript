@@ -330,6 +330,13 @@ def setup_dasllama_jobque_() {
     set_current_thread_priority(clamp(g_env_engine.caller_prio, -2, 2))
 }
 
+[init, arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#jobque-policy")]
+def private jobque_fork_pool_at_init() {
+    if (is_job_que_available()) {
+        set_jobque_fork_pool(true, true)
+    }
+}
+
 //! `blk` inside a fresh `with_job_que` the engine has configured (`setup_dasllama_jobque_` first).
 //! Engine spelling of `with_dasllama_jobque`.
 def with_dasllama_jobque_(blk : block<void>) {
@@ -1790,11 +1797,11 @@ def private kq_unset_rows(var yp : float?; kqp : uint8 const?; ksp : uint8 const
 }
 [unused_argument(fmt, yp, kqp, ksp, offs, nregions, xqp, xsp, xbsp, n, d)]
 def private kq_unset_groupn(fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) {
-    panic("dasLLAMA: the active kernel backend '{g_active_backend}' has no K-quant region-list kernel (kq_groupn)")
+    panic("dasLLAMA: the active kernel backend '{g_active_backend}' has no K-quant region-list kernel (kq_groupn) - require dasllama/dasllama_math_gen, the generated tier that registers one")
 }
 [unused_argument(fmt, yp, kqp, ksp, offs, nregions, xqp, xsp, xbsp, n, d)]
 def private kq_unset_batch_groupn(fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; offs : int64 const?; nregions : int64; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d : int64) {
-    panic("dasLLAMA: the active kernel backend '{g_active_backend}' has no K-quant batched region-list kernel (kq_batch_groupn)")
+    panic("dasLLAMA: the active kernel backend '{g_active_backend}' has no K-quant batched region-list kernel (kq_batch_groupn) - require dasllama/dasllama_math_gen, the generated tier that registers one")
 }
 [unused_argument(fmt, yp, kqp, ksp, xqp, xsp, xbsp, n, d, ntok)]
 def private kq_unset_batch(fmt : int; var yp : float?; kqp : uint8 const?; ksp : uint8 const?; xqp : int8 const?; xsp : float const?; xbsp : int const?; n, d, ntok : int64) {
@@ -2152,6 +2159,17 @@ def matmul_kq_batch(fmt : int; var y : array<float> | #; kq : array<uint8> | #; 
             addr<int8 const?>(xq[0]), addr<float const?>(xs[0]),
             addr<int const?>(xbs[0]), n, d, ntok)
     }
+}
+
+//! `matmul_kq_batch` over a REPACKED plane pair handed as the region's own base pointers - a borrowed plane's region at a
+//! byte offset; `matmul_kq_rows_at` dispatches here for a repacked plane, after checking the backend carries the tile.
+def matmul_kq_batch_at(fmt : int; var y : float?; kq, ks : uint8 const?; xq : int8 const?; xs : float const?; xbs : int const?; n, d, ntok : int64) {
+    invoke(g_mm_kq_batch, fmt, y, kq, ks, xq, xs, xbs, n, d, ntok)
+}
+
+//! `repack_kq_weight` over the region's own base pointers (the quant plane's and the scale plane's), IN PLACE.
+def repack_kq_weight_at(fmt : int; var kq, ks : uint8?; n, d : int64) {
+    invoke(g_repack_kq, fmt, kq, ks, n, d)
 }
 
 //! Native K-quant GEMV over a REPACKED plane pair at plane-local element offset `woff`

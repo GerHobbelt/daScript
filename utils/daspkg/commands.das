@@ -2855,8 +2855,9 @@ def private release_in_workspace(root, out_dir, workspace : string; paranoid, qu
     // codegen binary's own dir non-recursively pins the matching pair. On Unix the .so/.dylib
     // live in a single lib/, so the recursive walk there is safe.
     let daslang_dir = dir_name(replace(get_daslang_path(), "\\", "/"))
+    let dll_beside_daslang = fexist("{daslang_dir}/libDaScriptDyn.dll")
     let runtime_lib_dir = (platform == "windows"
-        ? daslang_dir
+        ? (dll_beside_daslang ? daslang_dir : "{get_das_root()}/bin")
         : "{get_das_root()}/lib")
     let runtime_glob = (platform == "windows" ? "libDaScriptDyn*.dll"
         : platform == "darwin" ? "**/*libDaScriptDyn*.dylib"
@@ -3182,6 +3183,7 @@ def private ensure_external_wasm_archives(pkg_dir, wasm_lib_dir : string; var bu
 }
 
 // Build one app: cross-compile → discover modules → emcc-link → stage assets.
+[arch(at="README.md#wasm-link-defaults")]
 def private release_one_wasm_app(root, out_dir, app_name, main_script : string; // nolint:STYLE037,STYLE038 — flat per-app wasm release steps + their error arms
                                  wasm_lib_dir, runtime_archive, shell_path : string;
                                  include_globs, exclude_globs, disabled_modules, app_emcc_args : array<string>; include_symbols : bool) : int {
@@ -3338,7 +3340,14 @@ def private release_one_wasm_app(root, out_dir, app_name, main_script : string; 
         // EXPORTED_RUNTIME_METHODS=FS,ENV,wasmMemory: a custom shell stages files into MEMFS and sets the
         // program's environment knobs in Module.preRun (the C environment is built from Module.ENV at startup);
         // wasmMemory: a page reads the linear memory's size (the dev rig's devlog tick) without an aborting getter.
-        w |> write(" -sMEMORY64=2 -sFULL_ES3 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4MB -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,wasmMemory -pthread -sPTHREAD_POOL_SIZE=16 -sAUDIO_WORKLET=1 -sWASM_WORKERS=1 -Wl,--wrap=emscripten_futex_wait")
+        w |> write(" -O2 -sMINIFY_HTML=0 -sMEMORY64=2 -sFULL_ES3 -sMAX_WEBGL_VERSION=2")
+        w |> write(" -sGL_ENABLE_GET_PROC_ADDRESS=1")
+        w |> write(" -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=4MB")
+        w |> write(" -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0")
+        w |> write(" -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM=1")
+        w |> write(" -sEXPORTED_RUNTIME_METHODS=FS,ENV,wasmMemory")
+        w |> write(" -pthread -sPTHREAD_POOL_SIZE=16 -sAUDIO_WORKLET=1 -sWASM_WORKERS=1")
+        w |> write(" -Wl,--wrap=emscripten_futex_wait")
         if (include_symbols) {w |> write(" -g3 --emit-symbol-map")}
         for (a in emcc_args) {
             w |> write(" {a}")
@@ -3382,6 +3391,13 @@ def private release_one_wasm_app(root, out_dir, app_name, main_script : string; 
     return 0
 }
 
+def private replace_page_marker(html_path, marker, text : string) : bool {
+    let html = fread(html_path)
+    return false if (find(html, marker) < 0)
+    fwrite(html_path, replace(html, marker, text))
+    return true
+}
+
 [arch(at="README.md#web-build-stamp")]
 def private stamp_web_build(root, html_path : string) {
     var rev = ""
@@ -3389,20 +3405,26 @@ def private stamp_web_build(root, html_path : string) {
         rev = "unknown"
     }
     let stamp = "{strip(rev)} {format_time(get_clock(), "%Y-%m-%d %H:%M %z")}"     // the zone rides along, so two boxes' stamps order
-    var html = ""
-    fopen(html_path, "rb") $(f) {
-        if (f != null) {
-            html = fread(f)
-        }
+    if (replace_page_marker(html_path, "__DAS_BUILD_STAMP__", stamp)) {
+        log("  build stamp: {stamp}\n")
     }
-    return if (empty(html) || find(html, "__DAS_BUILD_STAMP__") < 0)
-    let stamped = replace(html, "__DAS_BUILD_STAMP__", stamp)
-    fopen(html_path, "wb") $(f) {
-        if (f != null) {
-            fwrite(f, stamped)
-        }
+}
+
+let WASM_GATE_MARKER = "<!-- @wasm-gate -->"
+
+[arch(at="README.md#web-gate")]
+def inline_wasm_gate(html_path, gate_path : string) : bool {
+    let gate = fread(gate_path)
+    if (empty(gate)) {
+        return true if (find(fread(html_path), WASM_GATE_MARKER) < 0)
+        to_log(LOG_ERROR, "release wasm: no browser gate at {gate_path}\n")
+        to_log(LOG_ERROR, "  {html_path} carries the gate marker and cannot start without it\n")
+        return false
     }
-    log("  build stamp: {stamp}\n")
+    if (replace_page_marker(html_path, WASM_GATE_MARKER, "<script>\n{gate}</script>")) {
+        log("  browser gate inlined from {gate_path}\n")
+    }
+    return true
 }
 
 // `daspkg release wasm` entry. Releases the single app the package's .das_package
@@ -3461,7 +3483,9 @@ def cmd_release_wasm(root : string; out_dir : string; wasm_lib_dir_override : st
     let app_out_dir = path_join(out_dir, bundle_name)
     let staged = ship_external_files(bundle_name, app_out_dir, spec.external_files, shipped)
     if (staged != 0) { return staged }
-    stamp_web_build(root, path_join(app_out_dir, "{bundle_name}.html"))      // after the external files land: one of them could be the page itself
+    let page = path_join(app_out_dir, "{bundle_name}.html")
+    stamp_web_build(root, page)     // after the external files land: one could be the page itself
+    return 1 if (!inline_wasm_gate(page, "{get_das_root()}/site/files/wasm-gate.js"))
     log("  released {bundle_name} -> {app_out_dir} ({bundle_name}.html / .js / .wasm)\n")
     return 0
 }

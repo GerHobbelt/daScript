@@ -21,6 +21,7 @@ require ?vulkan dasllama/dasllama_vulkan_tower   // set_vulkan_tower - the servi
 require daslib/defer
 require dasllama/dasllama_gpu_resident  // moe_gpu_drop_model_ — the census's model-switch drops
 require dasllama/dasllama_whisper   // the cov_tower whisper row
+require dasllama/dasllama_tower     // nolint:STYLE030,LINT019 - TowerDev, tower_dev_staged: the cov_tower rows mint the Metal flavor, inside the das_metal half
 require dasllama/dasllama_audio     // load_audio_tower — the cov_tower erf-GELU carrier
 require dasllama/dasllama_gemma4uv  // the cov_tower embedder row
 require dasllama/dasllama_gemma4v   // the cov_tower ViT row
@@ -73,6 +74,9 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // the classifier tail's selection (compiled on every Metal arm, dispatched only for a sampled stream's step; the zoo's rows
     // step greedy); its coverage is cls_select_gate in test_metal_misc_kernels.das
     "metal_cls_select",
+    // the sampled chain's draw over the landing rides a sampled single-row stream (the zoo steps greedy); its coverage is
+    // sel_draw_gate in test_metal_misc_kernels.das and arm15 in test_metal_decode_parity.das
+    "metal_sel_draw",
     // the MoE expert mul_mm tall M-tile pair (128-row floor + remainder) in q5_K: the zoo
     // stocks no Q5_K MoE carrier, where every other format's pair rides a census row's
     // window. Its coverage is the tall-pair kernel-unit gate in test_metal_gemm_kernels.das
@@ -103,6 +107,24 @@ let private CENSUS_NEVER_DISPATCHED <- [
     "metal_kq_gemv_k2", "MetalKqMvB2K2", "MetalKqMvB4K2", "MetalKqMvB8K2", "MetalKqMulMmK2",
     "metal_kq_gemv_k3", "MetalKqMvB2K3", "MetalKqMvB4K3", "MetalKqMvB8K3", "MetalKqMulMmK3",
     "MetalKqGemvIq4xs", "MetalKqMvB2Iq4xs", "MetalKqMvB4Iq4xs", "MetalKqMvB8Iq4xs", "MetalKqMulMmIq4xs",
+    // the iq4xs fat-threadgroup family, the fused chain's routed pair and its normed router: iq4xs planes again, the chain's
+    // carrier Qwen3.6-35B-A3B (large tier). Their coverage is kq_fat_gate and moe_fused_gate in test_metal_gemv_kernels.das
+    // and the 35B's census-iq4xs arm in test_metal_format_census.das
+    "MetalKqFatIq4xs", "MetalKqFatIq4xsN", "MetalKqFatIq4xsA", "MetalKqFatIq4xsNX",
+    "metal_moe_gemv_gu_iq4xs", "metal_moe_down2_iq4xs", "metal_moe_router_n",
+    // the iq4xs rows8 matrix-unit stamp: a five-to-eight-row step over iq4xs dense planes, and no census row holds an iq4xs
+    // plane at a batched step. The stocked carrier is Qwen3.6-35B-A3B-MTP-IQ4_XS-pure (the mtp-ffk-35b-iq4xs arm of
+    // test_metal_mtp_parity.das, its depth-4 verify's five rows); the model-free coverage is rows8_split_gate (kq 44) in
+    // test_metal_gemm_kernels.das
+    "MetalRows8Iq4xs",
+    // the rows' expert union - its table, the gate/up and down over each entry's rows and the combine over partial rows - serves
+    // only under DASLLAMA_METAL_MOE_UNION (off by default); carrier the 35B file's mtp-ffk-35b-iq4xs arm under the knob, the
+    // model-free coverage moe_union_gate in test_metal_gemv_kernels.das
+    "MetalMoeUnion", "metal_moe_gu_union_iq4xs", "metal_moe_dn_union_iq4xs", "metal_moe_down2p_iq4xs",
+    // ... the pair's Flash-Next stamps (the iq3s grid gate/up, the iq4nl32 down with the q8 or iq4nl32 shared down, the row and
+    // the hyper-connection landings): carrier Qwen3.8-Flash-Next (large tier); their cell is moe_fused_fn_gate in the same file
+    "metal_moe_gemv_gu_iq3s_f4", "metal_moe_down2_iq4nl32", "metal_moe_down2_iq4nl32_hc", "metal_moe_down2_iq4nl32_shq8",
+    "metal_moe_down2_iq4nl32_shq8_hc",
     "MetalKqGemvIq4nl", "MetalKqMvB2Iq4nl", "MetalKqMvB4Iq4nl", "MetalKqMvB8Iq4nl", "MetalKqMulMmIq4nl",
     "metal_kq_gemv_iq3s", "MetalKqMvB2Iq3s", "MetalKqMvB4Iq3s", "MetalKqMvB8Iq3s", "MetalKqMulMmIq3s",
     "metal_kq_gemv_iq3xxs", "MetalKqMvB2Iq3xxs", "MetalKqMvB4Iq3xxs", "MetalKqMvB8Iq3xxs", "MetalKqMulMmIq3xxs",
@@ -136,6 +158,10 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // prefix (the stamp is the f32 class's name plus H)
     "MetalKqMvW2K4H", "MetalKqMvW4K4H", "MetalKqMvW8K4H",
     "MetalKqMvB2K5H", "MetalKqMvB4K5H", "MetalKqMvB8K5H", "MetalKqMvB2K6H", "MetalKqMvB4K6H", "MetalKqMvB8K6H",
+    // the twin producers' rows8 table mode: a step of five to eight rows that carries the half-x twins (a box-crowned
+    // `kq_rows_half_<fmt>`) on a box whose rows8 layout probe passed. Their coverage is rows8_table_gate and
+    // rows8_k4_fed_gate in test_metal_gemm_kernels.das
+    "MetalRmsNormHXT", "metal_add_rms_hxt", "metal_pre_add_rms_hxt", "MetalSwigluHXT", "MetalGegluHXT",
     // the Q4_0 small-batch twins: the gemma4moe row reaches every other q40 dense stamp, but its
     // decode steps are single rows, so the B2/B4/B8 tiles need a batched carrier no zoo row runs.
     // The simdgroup dense mul_mm loses the box race to its own tensor stamp, so it never serves
@@ -250,6 +276,39 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // (`kq_fmt_row_ok`), and no stocked census carrier holds one - the census-q51 / census-iq4nl32 arms mint
     // theirs locally. Their coverage is b32_gemv_gate and b32_mm_gate in test_metal_prefill_kernels.das
     "metal_kq_gemv_q51", "metal_kq_gemv_iq4nl32", "MetalKqMulMmQ51", "MetalKqMulMmIq4nl32",
+    // ... and their wide one-row stamps; coverage b32_gemv_wide_gate in test_metal_prefill_kernels.das
+    "MetalKqGemvQ51W", "MetalKqGemvIq4nl32W",
+    // the expert-indexed wide stamps of q51 and q5032: their routed stacks load off the census-moe-q51 / census-moe-q5032 local
+    // mints, which no zoo row loads. Their coverage is moe_gemv_gate's wide rows in test_metal_prefill_kernels.das
+    "MetalMoeGemvQ51W", "MetalMoeGemvQ5032W",
+    // the affine members' every form (mlx4 / mlx8 / mlx4b / mlx8b - the GEMV, its K split, its wide form and its expert-indexed twin, the
+    // small-batch stamps, the token-table gather, the base tile and its split, the dense tensor twins under their
+    // kq_mulmm_<member> crowns, the dev-W passes, the routed base tile, its four twins, the expert-indexed wide form and the rows8
+    // matrix-unit stamps): their planes load off a safetensors snapshot, and the census zoo loads GGUF files alone. The stocked
+    // carriers are the mlx-community snapshots (the metal-mlx8 / metal-mlx4 / metal-27b / metal-35b arms of test_mlx_snapshot.das -
+    // the 35B-A3B's routed stacks the routed forms' -, the batch-per32 arm of test_metal_decode_parity.das, the dflash-27b-mlx-metal
+    // and dflash-27b-mlx-sampled arms of test_dflash_drafter.das the rows8 stamps'); the model-free coverage is the affine rows of
+    // the per-32 gates in test_metal_prefill_kernels.das, embed_b32_gate in test_metal_misc_kernels.das and rows8_aff_gate in
+    // test_metal_gemm_kernels.das
+    "metal_kq_gemv_mlx", "MetalKqGemvMlx", "metal_moe_gemv_mlx", "MetalB32MvB2Mlx", "MetalB32MvB4Mlx", "MetalB32MvB8Mlx", "MetalEmbedB32Mlx", "MetalKqMulMmMlx",
+    "MetalRows8Mlx",
+    "MetalKqDequantMlx", "metal_moe_mulmm_mlx", "MetalMoeMulMmMlx", "MetalMoeGemvMlx",
+    "MetalKqMulMmMlx4T", "MetalKqMulMmMlx4TH", "MetalKqMulMmMlx4TH128", "MetalKqMulMmMlx4THDb", "MetalKqMulMmMlx4THDb128",
+    "MetalKqMulMmMlx8T", "MetalKqMulMmMlx8TH", "MetalKqMulMmMlx8TH128", "MetalKqMulMmMlx8THDb", "MetalKqMulMmMlx8THDb128",
+    "MetalKqMulMmMlx4bT", "MetalKqMulMmMlx4bTH", "MetalKqMulMmMlx4bTH128", "MetalKqMulMmMlx4bTHDb", "MetalKqMulMmMlx4bTHDb128",
+    "MetalKqMulMmMlx8bT", "MetalKqMulMmMlx8bTH", "MetalKqMulMmMlx8bTH128", "MetalKqMulMmMlx8bTHDb", "MetalKqMulMmMlx8bTHDb128",
+    "MetalKqMulMmMlx4THSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx4TSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx8THSk16_metal_kq_mulmm_db",
+    "MetalKqMulMmMlx8TSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx4bTHSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx4bTSk16_metal_kq_mulmm_db",
+    "MetalKqMulMmMlx8bTHSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx8bTSk16_metal_kq_mulmm_db",
+    // the 6-bit member mlx6b's dense forms (the prefixes above take its GEMV, small-batch, gather, base tile, dev-W and rows8
+    // stamps): no stocked carrier holds a 6-bit plane yet - the Qwen3.8-Flash-Next pack's attention planes are its first; the
+    // model-free coverage is the mlx6b rows of the same three files' gates
+    "MetalKqMulMmMlx6bT", "MetalKqMulMmMlx6bTH", "MetalKqMulMmMlx6bTH128", "MetalKqMulMmMlx6bTHDb", "MetalKqMulMmMlx6bTHDb128",
+    "MetalKqMulMmMlx6bTHSk16_metal_kq_mulmm_db", "MetalKqMulMmMlx6bTSk16_metal_kq_mulmm_db",
+    // the fused mixer pair's affine arms and the routed pair's affine stamps: no stocked carrier holds an affine mixer or routed
+    // stack the census loads; the coverage is gemv_hcn_aff_gate / gemv_sg_lo_aff_gate in test_metal_misc_kernels.das and
+    // moe_fused_aff_gate in test_metal_gemv_kernels.das
+    "MetalGemvHcNMlx", "MetalGemvSgLoMlx", "metal_moe_down2_mlx", "MetalMoeGuMlx",
     // the 16-deep router select stamp: it serves past 256 experts, and the stocked MoE carriers top
     // out at 128 (Qwen3-30B-A3B), 60 (Qwen1.5-MoE) and 32 (gpt-oss-20b). Its coverage is
     // moe_select_gate's ne=512 and ne=300 cases in test_metal_prefill_kernels.das
@@ -266,8 +325,14 @@ let private CENSUS_NEVER_DISPATCHED <- [
     // (qwen4exp): the one carrier is Qwen3.8-Flash-Next (94 GB, the large tier), which no census
     // row loads. Their coverage is the hc_*/ple_* gates in test_metal_misc_kernels.das and the
     // sigmoid leg of dn_chain_gate in test_metal_prefill_kernels.das
-    "metal_hc_norm", "MetalHcLo", "metal_hc_init", "metal_hc_mix", "metal_hc_combine", "metal_ple_gate", "metal_ple_conv",
-    "MetalDnGateSig",
+    "metal_hc_norm", "MetalHcLo", "metal_hc_init", "metal_hc_mix", "metal_hc_combine", "metal_hc_stream_mean", "metal_ple_gate",
+    "metal_ple_conv", "MetalDnGateSig",
+    // ... and the single row's fused seams (the mixer's opening and up, the out projections' scatter, the routed combine's
+    // scatter): the gemv_hcn / gemv_sg_lo / gemv_hc / combine_sh_hc gates in test_metal_misc_kernels.das
+    "MetalQ8GemvHcN", "MetalQ8GemvSgLo", "MetalQ8GemvHc", "metal_moe_combine_sh_hc",
+    // ... and the five-to-eight-row mixer's four (the prep, the stream-split down, the finish, the up with the mix): hc_mix8_gate
+    // in test_metal_misc_kernels.das
+    "MetalHcPrep8", "MetalHcFin8", "MetalRows8Q8Hc", "MetalRows8Q8HcMix",
     // the device attention pair's 128-row stamps: they serve a window whose padded row count is a
     // multiple of 128, and the census prompt pads to 608 rows, which the 32-row stamps take. Their
     // coverage is attn_qk_mm_gate's pair arms and attn_dev_pair_gate in test_metal_gemm_kernels.das and the
@@ -548,9 +613,9 @@ def private cov_tower_gemma4a(t : T?; samples : array<float>) {
         let gpath = path_join(models_dir(), "mmproj-gemma-4-E2B-it-bf16.gguf")
         if (family_on(t, "gemma4a") && model_available(t, gpath) && !empty(samples)) {
             set_gemma4a_q8(false)   // pinned for the census — the box's lane policy must not pick the row's kernel set
-            var inscope gstg <- stage_gemma4a_encoder(gpath)   // stage+mint: no .dlim written, no sibling-lane GC
+            var inscope gstg <- tower_dev_staged(TowerDev.metal) $ { return <- stage_gemma4a_encoder(gpath) }   // stage+mint: no .dlim written
             var inscope genc = Gemma4aEncoder()
-            mint_gemma4a_encoder(gstg, genc)
+            mint_gemma4a_encoder(gstg, genc, "", TowerDev.metal)
             reset_gemma4a_q8()
             var gst = Gemma4aState()
             var grows : array<float>
@@ -570,9 +635,9 @@ def private cov_tower_canary(t : T?; samples : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let cnpath = path_join(models_dir(), "canary-qwen-2.5b-encoder-f32.bin")
         if (family_on(t, "canary") && model_available(t, cnpath) && !empty(samples)) {
-            var inscope cstg <- stage_canary_encoder(cnpath)   // stage+mint: no .dlim written, no sibling-lane GC
+            var inscope cstg <- tower_dev_staged(TowerDev.metal) $ { return <- stage_canary_encoder(cnpath) }   // stage+mint: no .dlim written
             var inscope cenc = CanaryEncoder()
-            mint_canary_encoder(cstg, cenc)
+            mint_canary_encoder(cstg, cenc, TowerDev.metal)
             var cst = CanaryState()
             with_dasllama_jobque() {
                 canary_log_mel(cenc, samples, cst)
@@ -589,9 +654,9 @@ def private cov_tower_parakeet(t : T?; samples : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let pkpath = path_join(whisper_dir(), "ggml-parakeet-tdt-0.6b-v2-f32.bin")
         if (family_on(t, "parakeet") && model_available(t, pkpath) && !empty(samples)) {
-            var inscope pstg <- stage_parakeet_model(pkpath, false)
+            var inscope pstg <- tower_dev_staged(TowerDev.metal) $ { return <- stage_parakeet_model(pkpath, false) }
             var inscope pm = ParakeetModel()
-            mint_parakeet_model(pstg, pm, false)
+            mint_parakeet_model(pstg, pm, false, TowerDev.metal)
             var pst = ParakeetState()
             with_dasllama_jobque() {
                 parakeet_log_mel(samples, pm, pst)
@@ -610,9 +675,9 @@ def private cov_tower_gigaam(t : T?; samples : array<float>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let gpath = path_join(models_dir(), "gigaam-v3-e2e-rnnt-f16.gguf")
         if (family_on(t, "gigaam") && model_available(t, gpath) && !empty(samples)) {
-            var inscope gstg <- stage_gigaam_model(gpath, false)
+            var inscope gstg <- tower_dev_staged(TowerDev.metal) $ { return <- stage_gigaam_model(gpath, false) }
             var inscope gm = GigaamModel()
-            mint_gigaam_model(gstg, gm, false)
+            mint_gigaam_model(gstg, gm, false, TowerDev.metal)
             var gst = GigaamState()
             with_dasllama_jobque() {
                 let tt = gigaam_encode_span(samples, 0l, long_length(samples), gm, gst)
@@ -685,20 +750,25 @@ def private cov_tower(t : T?) {
         set_metal_tower(true)
         set_metal_wdec(true)
         set_metal_wdec_step(true)
-        set_metal_wdec_step_min_d(0l)   // the census carrier is tiny — under the serving floor
         let wpath = path_join(whisper_dir(), "ggml-tiny.bin")
         var samples <- load_audio_16k_mono(asr_clip("jfk.wav"))
         if (model_available(t, wpath) && !empty(samples)) {
-            var inscope w = WhisperModel()
-            var inscope stg <- stage_whisper_model(wpath, false, true)
-            mint_whisper_model(stg, w, false, true)
-            with_dasllama_jobque() {
-                var ws <- create_session(w)
-                transcribe(w, ws, samples) $(_seg) {
-                    pass
+            // tiny's two Metal bakes: the default's step on the CPU (the cross-KV's f32 store), the knob off's on the device
+            let small_was = metal_wdec_small_cpu()
+            for (small_cpu in [true, false]) {
+                set_metal_wdec_small_cpu(small_cpu)
+                var inscope w = WhisperModel()
+                var inscope stg <- tower_dev_staged(TowerDev.metal) $ { return <- stage_whisper_model(wpath, false, true) }
+                mint_whisper_model(stg, w, false, true, TowerDev.metal)
+                with_dasllama_jobque() {
+                    var ws <- create_session(w)
+                    transcribe(w, ws, samples) $(_seg) {
+                        pass
+                    }
+                    delete ws
                 }
-                delete ws
             }
+            set_metal_wdec_small_cpu(small_was)
         }
         // the erf-GELU carrier (whisper is the LUT flavor): one qwen2audio chunk on varied mel
         let apath = path_join(models_dir(), "qwen2audio-mmproj-f32.gguf")
@@ -887,6 +957,11 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
     "MetalKqMulMmQ51T" => "kq_mulmm_q51", "MetalKqMulMmQ51TH" => "kq_mulmm_q51", "MetalKqMulMmQ51TH128" => "kq_mulmm_q51", "MetalKqMulMmQ51THDb" => "kq_mulmm_q51", "MetalKqMulMmQ51THDb128" => "kq_mulmm_q51",
     "MetalKqMulMmIq4nl32T" => "kq_mulmm_iq4nl32", "MetalKqMulMmIq4nl32TH" => "kq_mulmm_iq4nl32", "MetalKqMulMmIq4nl32TH128" => "kq_mulmm_iq4nl32", "MetalKqMulMmIq4nl32THDb" => "kq_mulmm_iq4nl32", "MetalKqMulMmIq4nl32THDb128" => "kq_mulmm_iq4nl32",
     "MetalKqMulMmQ4032T" => "kq_mulmm_q4032", "MetalKqMulMmQ4032TH" => "kq_mulmm_q4032", "MetalKqMulMmQ4032TH128" => "kq_mulmm_q4032", "MetalKqMulMmQ4032THDb" => "kq_mulmm_q4032", "MetalKqMulMmQ4032THDb128" => "kq_mulmm_q4032",
+    "MetalKqMulMmMlx4T" => "kq_mulmm_mlx4", "MetalKqMulMmMlx4TH" => "kq_mulmm_mlx4", "MetalKqMulMmMlx4TH128" => "kq_mulmm_mlx4", "MetalKqMulMmMlx4THDb" => "kq_mulmm_mlx4", "MetalKqMulMmMlx4THDb128" => "kq_mulmm_mlx4",
+    "MetalKqMulMmMlx8T" => "kq_mulmm_mlx8", "MetalKqMulMmMlx8TH" => "kq_mulmm_mlx8", "MetalKqMulMmMlx8TH128" => "kq_mulmm_mlx8", "MetalKqMulMmMlx8THDb" => "kq_mulmm_mlx8", "MetalKqMulMmMlx8THDb128" => "kq_mulmm_mlx8",
+    "MetalKqMulMmMlx4bT" => "kq_mulmm_mlx4b", "MetalKqMulMmMlx4bTH" => "kq_mulmm_mlx4b", "MetalKqMulMmMlx4bTH128" => "kq_mulmm_mlx4b", "MetalKqMulMmMlx4bTHDb" => "kq_mulmm_mlx4b", "MetalKqMulMmMlx4bTHDb128" => "kq_mulmm_mlx4b",
+    "MetalKqMulMmMlx8bT" => "kq_mulmm_mlx8b", "MetalKqMulMmMlx8bTH" => "kq_mulmm_mlx8b", "MetalKqMulMmMlx8bTH128" => "kq_mulmm_mlx8b", "MetalKqMulMmMlx8bTHDb" => "kq_mulmm_mlx8b", "MetalKqMulMmMlx8bTHDb128" => "kq_mulmm_mlx8b",
+    "MetalKqMulMmMlx6bT" => "kq_mulmm_mlx6b", "MetalKqMulMmMlx6bTH" => "kq_mulmm_mlx6b", "MetalKqMulMmMlx6bTH128" => "kq_mulmm_mlx6b", "MetalKqMulMmMlx6bTHDb" => "kq_mulmm_mlx6b", "MetalKqMulMmMlx6bTHDb128" => "kq_mulmm_mlx6b",
     "MetalKqMulMmQ5032T" => "kq_mulmm_q5032", "MetalKqMulMmQ5032TH" => "kq_mulmm_q5032", "MetalKqMulMmQ5032TH128" => "kq_mulmm_q5032", "MetalKqMulMmQ5032THDb" => "kq_mulmm_q5032", "MetalKqMulMmQ5032THDb128" => "kq_mulmm_q5032",
     // the split-K pair behind each format's own kq_mulmm crown
     // ... and the 16-row stamps behind the same crowns (the q8 blob's behind mulmm_q8)
@@ -928,6 +1003,16 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
     "MetalKqMulMmQ4032TSk16_metal_kq_mulmm_db" => "kq_mulmm_q4032",
     "MetalKqMulMmQ5032THSk16_metal_kq_mulmm_db" => "kq_mulmm_q5032",
     "MetalKqMulMmQ5032TSk16_metal_kq_mulmm_db" => "kq_mulmm_q5032",
+    "MetalKqMulMmMlx4THSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx4",
+    "MetalKqMulMmMlx4TSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx4",
+    "MetalKqMulMmMlx8THSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx8",
+    "MetalKqMulMmMlx8TSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx8",
+    "MetalKqMulMmMlx4bTHSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx4b",
+    "MetalKqMulMmMlx4bTSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx4b",
+    "MetalKqMulMmMlx8bTHSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx8b",
+    "MetalKqMulMmMlx8bTSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx8b",
+    "MetalKqMulMmMlx6bTHSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx6b",
+    "MetalKqMulMmMlx6bTSk16_metal_kq_mulmm_db" => "kq_mulmm_mlx6b",
     "MetalQ8MulMmTHSk16_metal_q8_mulmm_t" => "mulmm_q8",
     "MetalQ8MulMmTSk16_metal_q8_mulmm_t" => "mulmm_q8",
     "MetalKqMulMmIq4xsTHSk_metal_kq_mulmm_db" => "kq_mulmm_iq4xs",
@@ -958,6 +1043,11 @@ let private CENSUS_CROWN_CONDITIONAL : table<string; string> <- {
     "MetalKqMvW2K4H" => "kq_rows_half_k4",
     "MetalKqMvW4K4H" => "kq_rows_half_k4",
     "MetalKqMvW8K4H" => "kq_rows_half_k4",
+    "MetalRmsNormHXT" => "kq_rows_half_k4",
+    "metal_add_rms_hxt" => "kq_rows_half_k4",
+    "metal_pre_add_rms_hxt" => "kq_rows_half_k4",
+    "MetalSwigluHXT" => "kq_rows_half_k4",
+    "MetalGegluHXT" => "kq_rows_half_k4",
     "MetalKqMvB2K5H" => "kq_rows_half_k5",
     "MetalKqMvB4K5H" => "kq_rows_half_k5",
     "MetalKqMvB8K5H" => "kq_rows_half_k5",
@@ -1144,9 +1234,13 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // in test_vulkan_tower_kernels.das, the driver's whole sentence test_nmt_device in test_nmt.das
     "nmt_embed_cls", "nmt_ssru_cls", "nmt_pick_cls", "nmt_attn_part_cls", "nmt_attn_comb_cls",
     // the KHR flash-attention tile's 256 and 512 heads: the mode sweep's mm row reaches the 64 and 128 heads through the
-    // zoo's qwens, and no zoo row carries a wider head (the gemmas sit above the tier); their coverage is test_vkd_fa_khr
-    // and test_vkd_fa_khr_h256_softcap in test_vulkan_kernels.das
+    // zoo's qwens; no zoo row carries a 512 head or an ungated or capped 256 head (the gemmas sit above the tier); the
+    // gated 256 keys are the zoo's Qwen3.5-9B's, which the census runs at the box's coopmat mode - cm2 on the pod, so its
+    // row takes the cm2 stamp; a KHR-only box (the zen4 760M) dispatches them through that file and the Qwen3.6-35B-A3B
+    // files; their coverage is test_vkd_fa_khr, test_vkd_fa_khr_h256_softcap and test_vkd_fa_khr_h256_gated in
+    // test_vulkan_kernels.das
     "fa_khr_h256_cls_spv", "fa_khr_h256_f16_cls_spv", "fa_khr_h256_cap_cls_spv", "fa_khr_h256_cap_f16_cls_spv",
+    "fa_khr_h256_g_cls_spv", "fa_khr_h256_g_f16_cls_spv",
     "fa_khr_h512_cls_spv", "fa_khr_h512_f16_cls_spv",
     // the bidirectional flash tiles (the vision towers' encoder attention): the 64 head is the gemma4v tower's (the stocked
     // mmproj-gemma-4-E2B-it-bf16.gguf, dispatched by test_gemma4v_vulkan_twin in test_gemma4v.das), the padded 128 the

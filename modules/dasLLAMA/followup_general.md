@@ -1565,7 +1565,7 @@
     here.
 146. **ACCEPTED, not planned: the dev-W bake set follows the minting program, not the box.** The
     split-scale `devwf16` panels bake only where the Metal prefill module registered its CPU
-    mirror (`ARCHITECTURE_IMAGE.md#image-devw-plane`), so a program on the same box built without that
+    mirror (`ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane`), so a program on the same box built without that
     module mints a thinner image at the SAME identity and every site it skipped serves off the
     runtime dequant until a program carrying the mirror re-mints. Ruled acceptable: a `.dlim` is
     a box-local cache, so the thinner image costs a dequant pass and never a different answer.
@@ -2368,25 +2368,32 @@
     drivers serve it (the nv4 cm2 tiles race at Q4_0's time on both homes, `harness/gemm_cuda_vs_vulkan --only nv4,q40`).
     Not yet served: (1) the pp512 / tg128 rows on the 5060 Ti - the ModelOpt files keep BF16 k/v planes beside an nv4 q,
     which the whole-model drivers decline as mixed feeds, so a dense carrier with every plane nv4 is still to mint (the
-    pod's 27B iMatrix file, FFN nv4 under Q5_K attention, serves whole); (2) a `.scale` at the expert and shared-expert stacks,
+    pod's 27B iMatrix file, FFN nv4 under Q5_K attention, serves whole); (2) a `.scale` at a fused gate-up stack,
     the token table, the classifier, the NextN projection and the PLE table - `refuse_site_scale` refuses the load by
     name; (3) on the Metal tier a plane under a per-tensor `.scale` - the tier serves nv4 at every site off the compact
     16-byte UE4M3 row (the iq4 family's stamps under `NV4`), and that row has no pad word for the factor, so
     `kq_load_gpu_unserved` declines such a plane by site and member - the ModelOpt files' carrier; (3b) a plane whose
     rows sit off the 256 lattice - NVFP4's 64-weight disk block fills them, Qwen1.5-MoE's 1408-wide stacks among them -
     falls to the q8 rail on every home (`kq_fmt_row_ok`), a converted copy the load report names; serving its own bytes
-    takes a per-64 nv4 member in the per-32 rail's shape; (4) the CPU
-    JIT emitter arm (`panel_supported` leaves 49 out, so the `nv4q8_tile_gen` family declines to its reference body and
-    `kq_registries` ships no tile registry); (5) the one-copy rare rail's `nv4q8_rm_gemv_gen` family, the Vulkan host
-    twin cells and the served cells per site x backend; (6) on the CUDA home's FP4 leaf (`CuNv4Mmq`, the window chain's
+    takes a per-64 nv4 member in the per-32 rail's shape; (4) on the CUDA home's FP4 leaf (`CuNv4Mmq`, the window chain's
     GEMM for nv4 planes under the MMQ knob, W4A4 - the activations quantized to e2m1 per token by the `fp4_rows` /
     `fp4_actrows` / `cls_ar_fp4_b` feeds): the tile runs one block an SM (44 KB of shared, 512
     threads, 86 registers; the 2-block form at 64 registers spills and reads 9 to 12% slower on the RTX 5060 Ti at the 1B
-    window's shapes), the window's pp512 ahead of llama.cpp's native path on both cards and its tg128 4 to 6% under it -
-    the decode's room is the nv4 GEMV leaf's UE4M3 decode - and the non-native rails - Vulkan, Metal, the CPU - stay on
+    window's shapes), the dense window's pp512 ahead of llama.cpp's native path on both cards and its tg128 4 to 6% under it -
+    the decode's room is the nv4 GEMV leaf's UE4M3 decode; the routed expert stacks ride the same rung through the expert
+    schedule's ladder (`CuNv4Fp4MmqMoe` on the 128-row m pieces, `CuNv4Fp4MmqMoeS` on the 32-row s pieces), where the
+    35B-A3B's pp512 on the RTX PRO 4500 reads 7941 against llama.cpp's 8270 +/- 750 (cv 9%) with the deltanet scan on the
+    chunked CUDA class; what is left of that window is the s stamp's half-empty 32-token tile on the 35B's ~16-row buckets
+    (389 us a window's gate pieces at 256 experts x 16 rows, bandwidth-latency bound) and the dense leaf's short grids (row
+    277) - and the non-native rails - Vulkan, Metal, the CPU - stay on
     the decode kernels by the ruling that NVFP4 is a specialty hardware format. Every figure here is a `PERF_LEDGER.md`
-    row of the dasCUDA arc (the FP4 leaf and its feeds, the nv4 decode GEMV, W4A4's perplexity cost). Done = each item its
-    own commit; the pp512 / tg128 rows of the impact carrier (Qwen3.8-27B NVFP4 on the pod against its Q4_K_M) beside them.
+    row of the dasCUDA arc (the FP4 leaf and its feeds, the nv4 decode GEMV, W4A4's perplexity cost) or of the 35B NVFP4
+    prefill entry (the ladder, the per-kernel tables, the scan's cuts); (5) the planar grp-tier
+    kernels' time against q40's - 1.3x (gemv) to 1.9x (tile) on zen4, 2.5x and 1.5x on the M5 (`PERF_LEDGER.md`, the two
+    2026-10-30 nv4-vs-q40 entries; the row-major rail sits at q40's time on zen4 alone, 1.02x, and reads 1.9x gemv / 1.6x
+    tile on the M5) - the per-strip UE4M3 decode and the split accumulators the k4 nibble tiling forces; the layout stays the device's, so the gap is accepted and closes only through a
+    cheaper decode or a fold that merges the strips without a layout change. Done = each item its own commit; the pp512 /
+    tg128 rows of the impact carrier (Qwen3.8-27B NVFP4 on the pod against its Q4_K_M) beside them.
 
 247. **The KHR flash tile has no head-96 stamp.** `FaH96T` (phi-3's heads) is stamped on the cm2 arm of both discrete
     homes; the KHR arm's lane map walks a head in 64-wide halves (`HS / 64u` in `FaT`'s KHR branch: the P x V
@@ -2408,11 +2415,11 @@
     board box that can mint the cell - the das `cpu/tuned` row everywhere, the `metal` row and the `crispasr` Metal
     reference on the Apple boxes, the `crispasr` CPU and `onnx` references wherever `setup_asr_rig --refs --venvs`
     builds them - and puts each row beside the ledger entry's figure in its own dated entry.
-251. **The dense FP4 site's width lattice.** The FP4 tile (`MmqFp4T`) runs a k tail under `KTAIL` for the routed mx4
-    pieces alone (gpt-oss's 2880 = 22 full k128 steps and a k64); the dense nv4 site still asks a reduction width on the
-    256 lattice (`crd_site_mmq`), so an NVFP4 model whose dim or hidden sits off it falls to the cm2 tiles. Done = the
-    dense FP4 leaf under `KTAIL` where the width is a multiple of 64, its cell at a width off the 128 lattice, and the
-    admission widened.
+251. **The dense FP4 site's width lattice.** The FP4 tile (`MmqFp4T`) runs its last step's tail over whole k64s on every
+    stamp (gpt-oss's 2880 = 22 full k128 steps and a k64 on the routed mx4 pieces); the dense nv4 site still asks a
+    reduction width on the 256 lattice (`crd_site_mmq`), so an NVFP4 model whose dim or hidden sits off it falls to the
+    cm2 tiles. Done = the dense FP4 leaf admitted where the width is a multiple of 64, its cell at a width off the 128
+    lattice, and the admission widened.
 252. **A `//!` above a method inside a class body documents the class, not the method.** The kernel class files carry
     the shape at some forty sites (`MmqFp4T`, `Fp4FeedT`, `ActRqBT` among the newest, thirty-odd on master before them),
     so a class's reference entry collects its methods' paragraphs. Done = one tree-wide sweep respelling each as a `//`
@@ -2420,8 +2427,11 @@
     rule.
 253. **The FP4 tile's k step and ring depth.** The 27B NVFP4 window trace (`PERF_LEDGER.md`, the dasCUDA deltanet leg's
     "27B NVFP4 window on the pod" entry) reads the FP4 leaf at k 128 a step on a two-deep cp.async ring against
-    llama.cpp's k 512 and stream-k, 1.15x to 1.36x a call, 13 ms of the 375 ms window. Done = the tile at a deeper k
-    step or ring, raced against the shipped stamp on the 27B shape, the entry's rows re-read.
+    llama.cpp's k 512 and stream-k, 1.15x to 1.36x a call, 13 ms of the 375 ms window. The k step is raced: `KSTEP` 256
+    reads flat against 128 on the RTX PRO 4500's dense leaf (207 to 227 TFLOP/s) and the m stamp, worse on the 128-thread
+    s stamp, and 512 asks more shared memory than the card's 99 KB (`PERF_LEDGER.md`, the 2026-10-31 / 11-01 35B NVFP4
+    CUDA prefill entry); the grid is row 277's. Done = the ring at three deep, raced against the shipped stamp on the 27B
+    shape, the entry's rows re-read.
 256. **The act code rides as a push constant.** `ActArgs.act` is a value fixed per stamp, and the act kernels (`ActRqT`,
     `ActF16T`) read it in their main loop; `REVIEW_GPU_KERNEL_CLASSES.md` wants a per-stamp constant for a value fixed per
     stamp. Done = the act code a template constant of each act stamp, the field dropped.
@@ -2464,16 +2474,6 @@
     embedding path within the Metal window's distance of the f32 model on those rows (`test_embeddings`'
     `EMB_FP32_BAR` cell, run on the CPU rail), or a measured reading that the cost of a wider activation row on the
     CPU q8 GEMVs outweighs it.
-
-266. **nv4 has no CPU emitter arm.** `kq_has_emitter` (`dasllama_gemm_schema.das`) leaves schema 49 out, so every
-    `nv4q8_*` stub declines on every rail and the NVFP4 CPU planes serve through the reference bodies at the grp4
-    layout - correct, and the only superblock format whose mr8/mr16 seats never emit. Done = the nv4 block body in
-    `dasllama_gemm_gen.das`: the mx4 codebook decode (`mx4_lut`, the doubled e2m1 table) on `emit_block_iq4xs`'s
-    sign-trick lattice with split lo/hi accumulators (the iq2 forms' shape), folded per 32-block by the two UE4M3
-    sub-block scales at half (`ue4m3_half_f32`'s law on a byte vector) and the per-superblock Q8_K scale; its
-    `panel_scales` / `panel_quads` / `panel_ioff` arms for the bf16 panel; 49 admitted to `kq_has_emitter`; the
-    TEST gate (`DAS_TUNE_MODE=test harness/gen_tune_probe.das`) green on every seat at its own mr, and the class
-    profiles re-minted with the family's crowns.
 
 268. **The assistant drafter over a trunk with routed experts on the host.** Both discrete homes' N-row token command
     declines a routed layer whose experts serve on the host (`vk_rdec_token_n_rows`, `cud_rdec_token_n_rows`), and the
@@ -2551,3 +2551,141 @@
     names 2. Done = `set_gpu_hot_slots_pin(n)` / `gpu_hot_slots_pin()` (-1 unpinned, 0 = `HOT_SLOTS_NONE`, n a count) read by
     `resident_hot_ask` ahead of the environment and the pool-off control a same-load leg; `set_rare_arena` taking the knob's
     own 2; landed with row 272's hot-pool fold, which rewrites that host side.
+276. **zen4 has no vulkan board row.** `performance/records/zen4.json` carries the box's CPU rows alone, while its Radeon
+    760M serves the stocked files on the Vulkan home (the 35B-A3B Q4_K_M at 324 / 19.2 tok/s on the released exe,
+    `PERF_LEDGER.md` 2026-11-01). Done = the release re-mint's `performance/gen_bench_records.das -- --legs vulkan` on zen4
+    landing the vulkan rows beside the CPU ones, with a `llama-batched-bench` built beside the 9febe63 vulkan reference
+    (`benchmarks/setup_lcpp_ref.das --flavor vulkan` builds it) so the reference's tg128@4 row lands too.
+277. **The FP4 tile's short dense grids.** A dense NVFP4 site's 8 to 64 tiles on the RTX PRO 4500's 82 SMs run whole,
+    where llama.cpp splits the reduction across blocks (stream-k); `PERF_LEDGER.md`'s 2026-10-31 / 11-01 35B NVFP4 CUDA
+    prefill entry measures the k step flat, so the grid is what stays. Done = the FP4 leaf under the cm2 tiles' k split
+    (or a stream-k form) where its grid falls short of the card, raced on the 27B's dense shapes, the entry's rows re-read.
+
+278. **The portable kq batch GEMM re-splits every nibble a token, and wasm has no int8 dot.** On the browser build GigaAM's
+    kq lane trails the q8 lane on the same utterance: `kq_rows_batch_kernel` (`dasllama_math_default.das`)
+    runs one `dot_kq` a token over a hot weight row, so each token pays the nibble split and the weight loads again, and
+    `idot4` lowers on wasm to two `extmul`s and two `extadd_pairwise`s a 16 bytes because the build pins relaxed SIMD off
+    (`web/CMakeLists.txt` `DAS_WASM_RELAXED_SIMD`: Safari refuses a module carrying any relaxed opcode, and the i7 operand of
+    `i32x4.relaxed_dot_i8x16_i7x16_add_s` needs a sign fold that wraps at -128). Done = a row x token micro-tile in the
+    portable batch (the nibbles split once a 32-block, four tokens' `idot`s off one load), the two lanes' walls on the
+    interpreter's browser build measured before and after it into `PERF_LEDGER.md`, and a relaxed-SIMD build arm raced
+    beside it where a browser serves it.
+
+279. **The GPU TTS seats run on a dequantized copy of the weights, not the carrier's own planes.** Metal and Vulkan build
+    every StyleTTS2 (kitten, kokoro) and Pocket device slab at attach by widening the weights into padded f32 rows
+    (`tts_slab_build`, `tts_slab_conv` / `tts_slab_linear` in `dasllama_tts_slab.das`: q8 through `q8_plane_row_f32`,
+    K-quants through `tsw_put_kq`); Vulkan dequantizes every Pocket linear the same way and adds an f16 copy of the
+    StyleTTS2 decoder, and Metal's Pocket frames widen the K-quant linears to f32 and requantize them to Q8_0
+    (`pk_blob_q8`). So the TTS kernels read a converted copy about four times the q8 weights - `REVIEW_KQ_FORMATS.md`: "a diff
+    that makes a site read a weight format through a converted copy ... is a defect" - and no TTS family can have a per-backend `.dlim`: its device planes are built at every attach,
+    and baked as they are they would quadruple the file. Done = with the CUDA home's TTS seats, the TTS kernels on CUDA,
+    Metal and Vulkan read the carrier's q8 and K-quant planes in their device forms (the tower tiles' q8 and kq families),
+    the attach keeps only what the image bakes, and each TTS family mints its Metal, Vulkan and CUDA image, bound on load
+    with no conversion like every other tower's.
+
+281. **The ten `register_<family>_flavor` seats are one shape written ten times.** Each family file (gigaam, parakeet,
+    canary, the whisper-class audio tower, gemma4a, qwen3a, whisper, gemma3v, qwen3v, gemma4v) declares a `<Family>Flavor`
+    record - `backend`, `serves`, `bake` - a private global holding it, and a three-line `register_<family>_flavor(backend,
+    serves, bake)` filling it; `tower_dev_flavor` and `tower_flavor_registered` then read the record generically. The
+    eleventh family copies the shape again. Done = when the next family lands: one macro (or one generic over a record the
+    families share) declares the record, the global and the registrant, and the ten families call it.
+
+282. **The CUDA vision tower driver is the Vulkan tower's vision half on another rail.** `dasllama_cuda_tower.das` runs
+    each vision chain dispatch for dispatch as `dasllama_vulkan_tower.das` does, one body a home: the chains
+    (`cuda_gemma3v_chain` + `cut_ln_chain`, `cuda_gemma4v_chain`, `cuda_gemma4uv_encode`, `cuda_qwen3v_chain`,
+    `cuda_qwen25v_chain` against `vulkan_gemma3v_chain` + `vt_ln_chain`, `vulkan_gemma4v_chain`, `vulkan_gemma4uv_encode`,
+    `vulkan_qwen3v_chain`, `vulkan_qwen25v_chain`), the tails (`cut_vis_tail_enc`, `cut_merger` against `vt_vis_tail_enc`,
+    `vt_merger_enc`), the GEMM helpers (`cut_mm_clamped32`, `cut_mm_clamped_q8`, `cut_mm32`, `cut_vis_im2col`,
+    `cut_planes_up`, `cut_cvt16`, `cut_served`, `cut_upload_q8` against `vt_mm_clamped32`, `vt_mm_clamped`, `vt_set_f32` /
+    `vt_enc_f32`, `vt_vis_im2col`, `vt_planes_up`, `vt_cvt16`, `vt_served_from`, `vt_put_piece`), the decline, announce and
+    gate (`cut_decline` / `cut_decline_words`, `cut_announce`, `cut_vis_gate` against `vt_decline` / `vt_decline_words`,
+    `vt_announce`, `vt_vis_gate`), `cut_each_resident`
+    against `vt_each_resident`, and `cut_f32_ensure` against `vt_f32_ensure`. The pairs differ on the encode rail alone: a
+    command buffer, its hazard bits and a descriptor set a binding tuple on Vulkan, a stream and a buffer array on CUDA -
+    and on the residency record that follows the rail (`VtResident` with its sets and hazard marks, `CutResident` with its
+    `CutBuf`s). The args, the stamps, the shape gates and the tail record (`TowerVisTail`) are already shared. Done = one
+    chain body a family in a shared module, generic over a rail record whose `enc(stamp, bufs, pc, wgs)` the Vulkan home
+    meets through its set cache and hazard bits and the CUDA home through its stream, per row 274's rail-parameter form;
+    the helper pairs fold with it, each `ensure_*` binding staying the home's. The fold is the first step of the ASR pass -
+    the audio towers (the whisper-class, canary, parakeet, gigaam, qwen3a and gemma4a encoders, the audio embedders and the
+    ASR-decoder seats) coming to the CUDA home - so the rail-generic body is written once with both halves in hand; TTS
+    stays on the Vulkan tower until its own pass.
+
+283. **A split GGUF NextN head does not attach to a safetensors snapshot trunk.** `DASLLAMA_MTP_HEAD` / `set_mtp_head_path`
+    ride the GGUF loader path alone: a snapshot load (`ARCHITECTURE_ENGINE_FORMATS_MLX.md`) synthesizes its GGUF meta and
+    reads the trunk as headless, so the 27B MLX snapshot - the DFlash2 reference, the same bits as the other engine's -
+    has no NextN row (`PERF_LEDGER.md`, the 2026-11-05 entry: its NextN reference is the Q4_K_M file). The attach reads
+    the head's tensors by name once the trunk is up, so the snapshot path owes the same step after its meta exists, the
+    head's image lane minted beside the snapshot's as beside a GGUF's.
+
+284. **The parity file's pinned-greedy cell for the planar Flash-Next does not fit a 137 GB box.** `test_parity.das` loads
+    every carrier planar in one process; the 89 GB UD-IQ4_XS shards plus the converted planes exceed the M5 Max's memory
+    and the process is killed (exit 137) even with the file alone in the models directory, so the cell has never run on
+    this box - the support matrix's `fam-qwen4exp` row is served-image-only for the same reason. Either the cell skips a
+    planar carrier past the box's memory with a loud reason, or Flash-Next's parity rides its served image as the matrix
+    row does.
+
+285. **The Metal eight-row verify's findings that translate to the discrete homes (Vulkan and CUDA).** The Metal leg took
+    the 27B's eight-row same-slab step from 1.78 plain steps to 1.34 and the DFlash2 round from 71 to ~60 ms
+    (`PERF_LEDGER.md`, the rows8 and engineering entries; `ARCHITECTURE_GPU_MTP_DECODE_ROWS.md`). The mechanisms are
+    Metal-measured but mostly shape-free; each is a row of work on the discrete homes once measured there:
+    - **Fill the matrix-unit operand from registers, never through a staged tile.** The eight-row stamps' stage into
+      threadgroup memory alone cost 1.4 one-row passes (a 64-deep chunk touches every weight line four times) while the
+      matrix op cost 0.75 and the two never overlapped; the register-filled form reads 1.12-1.15. On Vulkan the KHR
+      cooperative matrix takes its A operand from registers through `coopMatLoad` of a per-lane array or the lowered
+      per-lane layout; on CUDA an `mma` fragment is filled from registers by construction. Race the staged tile against
+      a register fill on one K4 plane first.
+    - **Exact integer-code operands, scales in the epilogue.** K4: half 1024 + q sc (q sc <= 945, exact), epilogue
+      y += d (dot - 1024 sum_x) - dmin (mn_0 sum_0 + mn_1 sum_1); q8: 1024 + q + 128; K5: q sc <= 1953 exact at depth 64
+      with no offset; K6: a code times its int8 sub-scale is not half-exact, so the product is one scale block deep
+      (16) with the int8 q - 32 as the operand and d sc in the epilogue - and product depth is free on the matrix unit
+      (half at 16 and at 64 run at one rate). On a home with int8 cooperative matrices the q8 and K6 forms take int8 x
+      int8 with int32 accumulation (x quantized to a block's int8 with its scale in the epilogue) - a form Metal lacks.
+    - **The activations as a device half table in the product's k-slot order with per-block token sums, written by the
+      producer.** The norm and activation kernels that already write the f16 twin write the table and sums beside it, so
+      a site dispatches no prep; the sums are over the HALF-rounded values the kernels read. Translate to any home whose
+      consumer wants a permuted or pre-summed x: the producer owns the layout.
+    - **Split K over a divisor of the block count, two blocks a way or more, ~2000+ workgroups.** An even way count ran
+      5-8% faster than the power of two (gate/up 10 ways, down 34). A plane whose grid is a few workgroups splits too:
+      at one way its workgroups run the whole K serially (a 96-row plane cost 50 us a site over two workgroups).
+    - **A consumer sums a site's partial planes only where its grid matches the reduce's.** The swiglu (thousands of
+      workgroups) summing the gate and up planes saved the two reduces; the residual (a workgroup a row) and the gate
+      kernel summing them cost 3.9 ms more than the reduces they replaced. Count workgroups before folding a reduce.
+    - **Routing gates leave sites on slow forms.** A tier flag (`use_gemm`) kept the attention q/k/v sites on a tile GEMM
+      at a third of the bandwidth; a per-kernel GPU timeline found it in one read. Audit every 5-8-row site's form on the
+      discrete homes by the same timeline (Vulkan timestamp queries sample at dispatch granularity, which Apple's GPUs
+      cannot; `DASLLAMA_GPU_PROF` is the hook), and count dispatches a step: on Metal each costs 2.4-2.8 us of gap and a
+      step had 1600.
+    - **Two narrow planes with one source are one site.** [beta | alpha] sits contiguous in the blob and serves as one
+      2 nvh-row site under `dn_ba_rows` on Metal's drivers; the discrete decode drivers project them apart.
+    - **The deltanet step folded.** The single row's recurrent layer runs conv, L2 norm, gate and scan as one dispatch
+      (`MetalDnStepFused`, one row a group) and the fat chain projects qkv, z and [beta | alpha] off the normed input in
+      one dispatch (`enc_kq_fat_norm`); the rows forms run the group stages (`enc_dn_front` / `enc_dn_back`) with the
+      conv's half twin written by the front. The discrete scan is still the one-column-a-group shape
+      (`ARCHITECTURE_GPU_VULKAN.md`); the Metal step's packed scan (half rows, prepared gates, two simdgroups a
+      threadgroup, pointer loads) read 0.97 -> 0.63 ms a 512-token window on the 35B.
+    - **The DFlash2 round's seams are host work.** Pass to verify 2.9 ms (logits landed, the selector on the host, the
+      verify encoded after the wait), verify to the next pass 2.7 (8 MB of logits landed for the accept, the commit);
+      the drafter's own sites ran the slow eight-row form and its loader took Q8_0 planes alone; the NextN head's layer
+      was encoded in a round it did not drive. The fixes (the selector on the device, one submission, device-side
+      accept, the head skipped) are driver logic the discrete MTP rounds share in shape.
+    - **The block stays eight rows, and eight is the fragment.** The marginal acceptance by draft position reads .85 .73
+      .68 .56 .48 .42 .34 on the 27B, so nothing past eight pays; on NVIDIA the eight-row site is one fragment - KHR
+      cooperative matrix 16 x 8 x 16 (f16) and 16 x 8 x 32 (int8), `mma.sync` m16n8k16 / m16n8k32, cooperative matrix 2
+      at an N of 8 - the same 16 rows x 8 tokens the Metal kernels fill; RDNA's KHR shapes are 16 x 16 x 16 only, so
+      there the eight tokens pad to sixteen or swap sides with the weight rows.
+    - **The kernel's remaining 12-15% is not the matrix unit.** Loads alone read 1.03-1.06 of a pass (an 8-byte-per-lane
+      pattern puts eight rows' 32-byte runs in one load instruction), fill and epilogue ALU the rest; a uint8 operand,
+      depth changes, block-diagonal tricks, software pipelining and 16-byte loads all tie within 2%. On the discrete homes
+      the equivalent question is the load width per lane against the coalescing unit - measure before redesigning.
+    - **The one-row GEMV's lever is the whole block a lane, not x reuse across rows.** On the per-32 affine planes
+      (the MLX 4-bit member, one row at a time) a lane taking a whole 32-block as one 16-byte load, decoding the codes
+      in place by a mask with the power of two divided out of x, and folding the scale pair once a block took the
+      27B's gate/up from 507 to 572 GB/s, the deltanet out-projection 464 to 540, the head 551 to 598, and the step from
+      30.6 to 27.7 ms on the same bytes the other engine steps in 28.7; the other engine's several-rows-a-simdgroup form
+      with x in registers raced SLOWER on this GPU (four rows 513, eight 492 against one row's 540). On the discrete
+      homes the decode GEMV lane already owns a block; the question there is the one load a block and the in-place
+      decode against the lane's current shift-and-convert - race it on q51 / iq4nl32 / the affine members first.
+    Done = each item raced on the RTX PRO 4500 pod and on a CUDA box with the Metal figure beside it, the ones that pay
+    landed with their kernel cells, and the eight-row step on the discrete homes read against its one-row step the way
+    `harness/batch_rows_probe.das --sameslab` reads it on Metal.

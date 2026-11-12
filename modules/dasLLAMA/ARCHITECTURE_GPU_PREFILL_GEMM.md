@@ -136,8 +136,8 @@ dequant work, which only a large row count repays. The raced evidence (32 MiB wi
 
 **Every dense site takes a scratch panel from its row floor.** The scratch pair is the window's working memory - a site's
 panel dequantized from its own bytes inside the window, the pair reused by the next one - so it is no converted copy
-(`REVIEW_KQ_FORMATS.md`); a STORED panel, baked into an image or resident across windows, is one, and only the lever builds
-it (`set_metal_devw_panels`, `DASLLAMA_METAL_DEVW=1`; `ARCHITECTURE_IMAGE.md#image-devw-plane`). The floor
+(`ARCHITECTURE_ENGINE_FORMATS_TERMS.md#kq-format-terms`); a STORED panel, baked into an image or resident across windows, is one, and only the lever builds
+it (`set_metal_devw_panels`, `DASLLAMA_METAL_DEVW=1`; `ARCHITECTURE_IMAGE_GPU_PLANES.md#image-devw-plane`). The floor
 (`devw_scratch_floor`) is `DEVW_SCRATCH_ROWS` (64 padded rows) where the site has no crowned tensor form - the base tiles
 re-dequantize W every 32-row tile - and where its twin is crowned, the band the twin holds: `DEVW_KQ_TWIN_ROWS` (384) on a
 K-quant site, `DEVW_Q8_TWIN_ROWS` (2048) on a Q8_0 one. Scratch / own-bytes window ratios (`benchmarks/prefill_window_probe.das
@@ -221,10 +221,12 @@ Each format's `stage16` takes one of three forms, inherited from that format's b
 - **direct constant-table gather** (iq2s, iq2xs, iq2xxs) - the u64 grid pair read straight off
   the hoisted tables, no slab. q40 is iq4nl's stamp (`Q40`) with the linear map in the LUT slot.
 
-Every format stamps the same five forms - `T` (`XT = float`), `TH` (`XT = float16`), the `TH128`
-tall stamp (form 1) and the double-buffered `THDb` / `THDb128` pair off the scaffold's one
-`metal_kq_mulmm_db` kernel - the per-32 stage (`MetalKqMulMmB32TensorT`) indexing its 32-blocks
-off `kdim`. Every stamp compiles only behind its own crown (`metal_tensor_crowned("kq_mulmm_<fmt>")`),
+Every format stamps the same forms - `T` (`XT = float`), `TH` (`XT = float16`), the `TH128`
+tall stamp (form 1), the double-buffered `THDb` / `THDb128` pair off the scaffold's one
+`metal_kq_mulmm_db` kernel, the split-K `THSk` / `TSk` / `THSk16` / `TSk16`, and the eight-row pair
+`T8` / `TSk8` (`MT = 8`: the rows sites' panel of five to eight rows, the tensor op at eight rows -
+`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown`) - the per-32 stage (`MetalKqMulMmB32TensorT`)
+indexing its 32-blocks off `kdim`. Every stamp compiles only behind its own crown (`metal_tensor_crowned("kq_mulmm_<fmt>")`),
 `pf_enc_kq_dense_site` dispatches a twin only when both the crown flag and the PSO are live, and
 `pf_kq_dense_stamps` is the one table a format maps to its crown, psos and builders through, and
 `check_kq_form_matrix` (`REVIEW.das`) holds every format to the same form set; a per-32 site takes a twin
