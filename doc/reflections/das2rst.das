@@ -432,7 +432,7 @@ def document_module_dasllama(_root : string) {  // nolint:STYLE038 — flat doc-
 // modules a TtsModel field names are engine detail, so their types print plain.
 def document_module_dasllama_tts(_root : string) {
     for (engine in ["dasllama_styletts2", "dasllama_kitten", "dasllama_kokoro", "dasllama_pocket", "dasllama_g2p", "dasllama_postag",
-                    "dasllama_g2p_ru", "dasllama_textnorm_ru", "dasllama_g2p_pack", "dasllama_textscan"]) {
+                    "dasllama_g2p_ru", "dasllama_textnorm_ru", "dasllama_textnorm_ru_nouns", "dasllama_g2p_pack", "dasllama_textscan"]) {
         mark_module_pageless(engine)
     }
     var mod = [find_module("dasllama_tts"), find_module("dasllama_tts_types")]
@@ -512,7 +512,7 @@ def document_module_ast(_root : string) {
         group_by_regex("Adapter generation", mod, %regex~make_.*%%),
         group_by_regex("Adapter application", mod, %regex~(add_.*_(annotation|macro)|add_new_comment_reader|add_comment_reader|add_module_option)%%),
         group_by_regex("Adding objects to objects", mod, %regex~add_.*%%),
-        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|compiling_module|has_macro_context|find_macro_context|is_used|function_index|variable_index|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
+        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|compiling_module|has_macro_context|find_macro_context|is_used|function_index|variable_index|function_hash|devirtualized_call|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
         group_by_regex("Textual descriptions of the objects", mod, %regex~(describe.*|das_to_string)%%),
         group_by_regex("Searching", mod, %regex~find.*%%),
         group_by_regex("Iterating", mod, %regex~(for_each.*|.*_foreach)%%),

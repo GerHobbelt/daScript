@@ -1023,29 +1023,6 @@ namespace das {
             }
         }
 
-        // mirrors lint's 30250 detection: two non-deref ref lookups into the same table
-        // (by textual identity) within one statement. lint runs AFTER the patch slot -
-        // splicing such a statement would erase the diagnostic while keeping the UB
-        void scanStatementTableAts ( Expression * e, das_hash_set<uint64_t> & seen, bool & collides ) {
-            if ( !e || collides ) return;
-            if ( e->rtti_isAt() ) {
-                auto at = static_cast<ExprAt *>(e);
-                if ( !at->underDeref && at->subexpr->type && at->subexpr->type->isGoodTableType() ) {
-                    auto h = hash64z(at->subexpr->describe().c_str());
-                    if ( !seen.insert(h).second ) { collides = true; return; }
-                }
-            }
-            vector<pair<Expression *,EvalKind>> kids;
-            childrenInEvalOrder(e, kids);
-            for ( auto & k : kids ) scanStatementTableAts(k.first, seen, collides);
-        }
-        bool statementHasTableLookupCollision ( Expression * stmt ) {
-            das_hash_set<uint64_t> seen;
-            bool collides = false;
-            scanStatementTableAts(stmt, seen, collides);
-            return collides;
-        }
-
         // an lvalue chain whose root is a global variable, walked through field/index/cast views
         bool isGlobalRooted ( Expression * e ) {
             for ( ;; ) {
@@ -1669,7 +1646,6 @@ namespace das {
         if ( !fn->body->rtti_isBlock() ) { err = "[inline] requires a block body"; return false; }
         if ( fn->generator ) { err = "[inline] does not support generators"; return false; }
         if ( fn->lambda ) { err = "[inline] does not support lambdas"; return false; }
-        if ( fn->isClassMethod || fn->classParent ) { err = "[inline] does not support class methods"; return false; }
         if ( fn->isCustomProperty || fn->propertyFunction ) { err = "[inline] does not support property functions"; return false; }
         // ExprOp-dispatched operator overloads splice; punctuation functions whose
         // call sites are other node kinds ([], ??, properties) can't honor the contract
@@ -2154,10 +2130,6 @@ namespace das {
                                 return false;
                             }
                             subj.literal = bit->second.literal;
-                            // the splice eats this read, usually the holder's only one. lint runs
-                            // after the patch slot but before optimize reaps the dead `let`, so it
-                            // would report LINT002 on a variable the user demonstrably uses
-                            v->variable->marked_used = true;
                         }
                     }
                 }
@@ -2923,11 +2895,6 @@ namespace das {
             }
             int anchorIndex = liveAnchorIndex(site, state);
             if ( anchorIndex < 0 ) return;
-            // lint runs after the patch slot - splicing would erase the 30250 error, not the UB
-            if ( site.kind!=SiteKind::MustCall && statementHasTableLookupCollision(site.stmt) ) {
-                decline(site, "the statement has a potential table lookup collision (error 30250 preserved for lint)", callLike->at);
-                return;
-            }
             if ( site.kind==SiteKind::AutoCall && calleeFn ) {
                 int64_t calleeBytes = bodyCost(calleeFn->body).stackBytes;
                 if ( state.grownBytes + calleeBytes > AUTO_INLINE_CALLER_GROWTH_BYTES ) {
@@ -2945,7 +2912,14 @@ namespace das {
             }
             ArgPlan plan;
             if ( !classifyArguments(caller, site, subj, in, plan) ) return;
-            bool exprBody = in.body->list.size()==1 && in.body->list.back()->rtti_isReturn()
+            bool storesInPlace = false;
+            if ( site.stmt->rtti_isOp2() && callLike->type && callLike->type->isRefType() && !callLike->type->ref ) {
+                auto store = static_cast<ExprOp2 *>(site.stmt);
+                storesInPlace = (store->op=="=" || store->op=="<-" || store->op==":=")
+                    && peelCasts(store->right)==callLike;
+            }
+            bool exprBody = !storesInPlace
+                && in.body->list.size()==1 && in.body->list.back()->rtti_isReturn()
                 && !static_cast<ExprReturn *>(in.body->list.back())->moveSemantics    // a substituted read would COPY where the callee moved
                 && !(calleeFn && calleeFn->hasUnsafe)   // the generated unsafe wrapper must be a statement
                 && !in.needScope;                       // so must the with (module) wrapper
@@ -3223,11 +3197,8 @@ namespace das {
         // the debugger needs true frames and true lines - same reason it disables fastcall
         bool autoEnabled = getOptimize() && !getDebugger()
             && !options.getBoolOption("disable_auto_inline", policies.disable_auto_inline);
-        // under `options no_aliasing` call-result aliasing is an ERROR; splicing calls away
-        // would change which programs compile - diagnostics must not depend on a perf knob
         bool autoFns = autoEnabled
-            && options.getBoolOption("auto_inline_functions", policies.auto_inline_functions)
-            && !options.getBoolOption("no_aliasing", policies.no_aliasing);
+            && options.getBoolOption("auto_inline_functions", policies.auto_inline_functions);
         das_hash_map<Function *, bool> budgetCache;
         das_hash_set<Function *> budgetExempt;
         AutoInlineCfg autoCfg;

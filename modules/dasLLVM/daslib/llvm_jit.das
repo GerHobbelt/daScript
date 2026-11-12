@@ -631,7 +631,7 @@ class public LlvmJitVisitor : AstVisitor {
 
     def process_finally(expr : ExpressionPtr) {
         var blk <- collect_finally(expr, false, true)
-        sort(blk) <| cmp_by(uid.get_block_name_ptr(_).publ())
+        sort(blk) <| cmp_by(uid.get_block_name(_).publ())
         for (bl in blk) {
             finallyBlocks[bl] = append_basic_block("finally_block_at_{int(bl.at.line)}_")
         }
@@ -1626,11 +1626,16 @@ class public LlvmJitVisitor : AstVisitor {
         return ofunc
     }
 
-    def build_call_params(expr : ExprCallFunc?; extern_func : Function? = null) {
+    def build_call_params(expr : ExprCallFunc?; extern_func : Function? = null) =>
+        <- build_function_call_params(expr.func, expr, 0, extern_func)
+
+    def build_function_call_params(fn : Function?; call : ExprLooksLikeCall?; first : int;
+                                   extern_func : Function? = null) {
         var params : array<LLVMOpaqueValue?>
 
-        for (a, ai in expr.arguments, count()) {
-            assume funcArg = expr.func.arguments[ai]
+        for (ai in range(length(call.arguments) - first)) {
+            assume a = call.arguments[ai + first]
+            assume funcArg = fn.arguments[ai]
             assume src = getE(a);
             if (funcArg._type.baseType == Type.anyArgument) {
                 params |> push(cast_to_vec4f(a._type, src))
@@ -1779,6 +1784,19 @@ class public LlvmJitVisitor : AstVisitor {
         return func
     }
 
+    //! a direct call of jitted `fn`: `params`, then the context and
+    //! the cmres pointer; returns `cmresEval` when the result goes there
+    def build_jitted_call(fn : Function?; var params : array<LLVMOpaqueValue?>;
+                          cmresEval : LLVMOpaqueValue?) : LLVMOpaqueValue? {
+        params |> push(get_context_param())
+        if (cmresEval != null) {
+            params |> push(LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), ""))
+        }
+        let (func, typ) = get_or_declare_impl(fn, uid.get_dll_fn_name_ptr(fn))
+        let ccall = LLVMBuildCall2(g_builder, typ, func, params, "")
+        return cmresEval != null ? cmresEval : ccall
+    }
+
     def make_call(expr : ExprCallFunc?; doesNotNeedSp : bool) {
         // nolint:STYLE014
         // $::length over an array truncates Array.size (u64) to i32 — guard the truncation to
@@ -1906,18 +1924,7 @@ class public LlvmJitVisitor : AstVisitor {
         } else {
             if (is_jit_selected(prog, expr.func)) {
                 var params <- build_call_params(expr)
-                params |> push(get_context_param())
-                if (cmresEval != null) {
-                    params |> push(LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), ""))
-                }
-                let fmna = uid.get_dll_fn_name_ptr(expr.func)
-                let (func, typ) = get_or_declare_impl(expr.func, fmna)
-                var ccall = LLVMBuildCall2(g_builder, typ, func, params, "")
-                if (cmresEval != null) {
-                    setE(expr, cmresEval)
-                } else {
-                    setE(expr, ccall)
-                }
+                setE(expr, build_jitted_call(expr.func, params, cmresEval))
             } else {
                 var args = build_array_of_arguments(expr.arguments)
                 var glob_fn_ptr : LLVMOpaqueValue?
@@ -5671,7 +5678,12 @@ class public LlvmJitVisitor : AstVisitor {
                 }
             }
         }
-        if (blockT.isGoodFunctionType && expr.isInvokeMethod) {
+        let isMethod = blockT.isGoodFunctionType && expr.isInvokeMethod
+        let target = isMethod ? devirtualized_call(prog, expr) : null
+        if (target != null && is_jit_selected(prog, target)) {
+            var params <- build_function_call_params(target, expr, 1)
+            setE(expr, build_jitted_call(target, params, cmresEval))
+        } elif (blockT.isGoodFunctionType && expr.isInvokeMethod) {
             var methodOffset = -1
             if (expr.arguments[0] is ExprField) {
                 var efield = expr.arguments[0] as ExprField
@@ -6271,6 +6283,7 @@ class public LlvmJitVisitor : AstVisitor {
                 let vptr = get_global_offset_by_mnh(mnh, expr.variable.flags.global_shared, "global_var_{expr.variable.name}_mnh_ptr")
                 tryV = LLVMBuildPointerCast(g_builder, vptr, get_type_pointer(expr.variable._type), "global_var_{expr.variable.name}")
             } elif (tryV == null) {
+                g_solid_globals = true
                 at_function_entry() {
                     // Globals base = context->globals, via the host-baked
                     // offsetof(Context, globals); index by stackTop. host==target
@@ -8072,7 +8085,7 @@ def public generate_llvm(prog : Program?; ctx : Context?; types : PrimitiveTypes
         // No need in public symbols when generating executable
         let globalVar = LLVMAddGlobal(g_mod, types.t_int64, dll_name.id())
         set_public_linkage(globalVar)
-        let aot_hash : uint64 = get_function_aot_hash(fn)
+        let aot_hash : uint64 = get_function_aot_hash(prog, fn)
         // debug("initializer hash for {dll_name.publ()}: {aot_hash}")
         globalVar |> LLVMSetInitializer(types.ConstI64(aot_hash))
     }
@@ -8333,10 +8346,73 @@ def public create_jit_pass_builder_options(inline_threshold : uint) : LLVMOpaque
     return pbopts
 }
 
+//! `getelementptr i8, ptr base, <constant>`: the base, and `off`
+def private const_offset_base(v : LLVMOpaqueValue?; var off : uint64&) : LLVMOpaqueValue? {
+    return null if (LLVMIsAGetElementPtrInst(v) == null || LLVMGetNumOperands(v) != 2)
+    let index = LLVMGetOperand(v, 1u)
+    return null if (LLVMIsAConstantInt(index) == null)
+    off = LLVMConstIntGetZExtValue(index)
+    return LLVMGetOperand(v, 0u)
+}
+
+def private is_solid_global_address(v : LLVMOpaqueValue?) : bool {
+    var off, slot : uint64
+    let globals = const_offset_base(v, off)
+    let loaded = globals != null && LLVMIsALoadInst(globals) != null
+    return false if (!loaded || const_offset_base(LLVMGetOperand(globals, 0u), slot) == null)
+    return (slot == uint64(CONTEXT_OFFSET_OF_GLOBALS)
+        || slot == uint64(CONTEXT_OFFSET_OF_SHARED))
+}
+
+def private has_gep_user(v : LLVMOpaqueValue?) : bool {
+    var use = LLVMGetFirstUse(v)
+    while (use != null) {
+        return true if (LLVMIsAGetElementPtrInst(LLVMGetUser(use)) != null)
+        use = LLVMGetNextUse(use)
+    }
+    return false
+}
+
+[macro_function, arch(at="../ARCHITECTURE.md#solid-array-base")]
+def public hide_solid_array_bases(mod : LLVMOpaqueModule?; ctx : LLVMOpaqueContext?) : int {
+    var hidden = 0
+    var ptrT = LLVMPointerTypeInContext(ctx, 0u)
+    var argTypes <- [ ptrT ]
+    let launder = intrinsic_id("llvm.launder.invariant.group")
+    var decl = LLVMGetIntrinsicDeclaration(mod, launder, argTypes)
+    let fnT = LLVMFunctionType(ptrT, [ ptrT ])
+    var bld = LLVMCreateBuilderInContext(ctx)
+    var fn = LLVMGetFirstFunction(mod)
+    while (fn != null) {
+        for_each_instruction(fn) $(inst) {
+            return if (!is_solid_global_address(inst) || !has_gep_user(inst))
+            LLVMPositionBuilderBefore(bld, LLVMGetNextInstruction(inst))
+            var args <- [ inst ]
+            let laundered = LLVMBuildCall2(bld, fnT, decl, args, "")
+            LLVMReplaceAllUsesWith(inst, laundered)
+            LLVMSetOperand(laundered, 0u, inst)
+            hidden++
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+    LLVMDisposeBuilder(bld)
+    return hidden
+}
+
 [macro_function]
 def public optimize_llvm_module(opt_level : uint; size_level : uint; inline_threshold : uint; use_host_cpu : bool; sanitize : JitSanitize) {
-    return if (is_in_completion() || is_compiling_macros() || is_folding()
-            || g_failed || !LLVM_ENABLE_OPT_PASS)
+    return if (is_in_completion() || is_compiling_macros() || is_folding() || g_failed)
+    if (LLVM_ENABLE_OPT_PASS) {
+        run_pass_pipeline(opt_level, size_level, inline_threshold, use_host_cpu, sanitize)
+    }
+    if (take_solid_globals()) {
+        hide_solid_array_bases(g_mod, g_ctx)
+    }
+}
+
+[macro_function]
+def public run_pass_pipeline(opt_level : uint; size_level : uint; inline_threshold : uint;
+                             use_host_cpu : bool; sanitize : JitSanitize) {
     var pbopts = create_jit_pass_builder_options(inline_threshold)
     // Ensure pbopts is released even if the pass run fails and we panic.
     defer() {

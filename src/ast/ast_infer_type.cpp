@@ -2065,17 +2065,8 @@ namespace das {
             expr->type = new TypeDecl();
         }
         // we replace invoke/*method*/(cptr.method, cptr, ...) with invoke/*method*/(typedecl(cptr.type).method, cptr, ...)
-        if (expr->isInvokeMethod && expr->arguments.size()) {
-            ExprField *eField = nullptr;
-            if (expr->arguments[0]->rtti_isField()) {
-                eField = (ExprField *)expr->arguments[0];
-            } else if (expr->arguments[0]->rtti_isR2V()) {
-                auto eR2V = (ExprRef2Value *)expr->arguments[0];
-                if (eR2V->subexpr->rtti_isField()) {
-                    eField = (ExprField *)eR2V->subexpr;
-                }
-            }
-            if (eField && !eField->value->rtti_isTypeDecl() && !eField->value->type->isAutoOrAlias()) {
+        if (auto eField = expr->methodField()) {
+            if (!eField->value->rtti_isTypeDecl() && !eField->value->type->isAutoOrAlias()) {
                 auto fType = eField->value->type->isPointer() ? eField->value->type->firstType : eField->value->type;
                 auto cType = new TypeDecl(*fType);
                 auto mkType = new ExprTypeDecl(eField->at, cType);
@@ -5237,8 +5228,42 @@ namespace das {
         with.pop_back();
         return Visitor::visit(expr);
     }
+    void InferTypes::resolveLoopHintCounts(AnnotationArgumentList &args, const LineInfo &at) {
+        for (auto &arg : args) {
+            if (arg.name != "unroll_count" && arg.name != "vectorize_width" && arg.name != "interleave_count") continue;
+            bool known = false;
+            int64_t count = 0;
+            if (arg.type == Type::tInt) {
+                known = true;
+                count = arg.iValue;
+            } else if (arg.type == Type::tInt64) {
+                known = true;
+                count = arg.lValue;
+            } else if (arg.type == Type::tUInt64) {
+                known = arg.ulValue <= uint64_t(INT32_MAX);
+                count = int64_t(arg.ulValue);
+            } else if (arg.type == Type::tString) {
+                auto vars = findMatchingVar(arg.sValue, false);
+                if (vars.size() == 1 && vars[0]->init) {
+                    if (!vars[0]->init->type) continue;
+                    Expression * value = vars[0]->type && vars[0]->type->constant ? getConstExpr(vars[0]->init) : nullptr;
+                    known = value && value->type && value->type->isInteger();
+                    if (known) count = getConstExprIntOrUInt(value);
+                }
+            }
+            if (known && count >= 0 && count <= INT32_MAX) {
+                arg.type = Type::tInt;
+                arg.iValue = int32_t(count);
+            } else {
+                error("loop hint " + arg.name + " takes an integer or the name of a constant integer global",
+                      arg.type == Type::tString ? "'" + arg.sValue + "' is neither" : "", "",
+                      arg.at.line ? arg.at : at, CompilationError::invalid_annotation);
+            }
+        }
+    }
     void InferTypes::preVisit(ExprWhile *expr) {
         Visitor::preVisit(expr);
+        resolveLoopHintCounts(expr->annotations, expr->at);
         loop.push_back(expr);
         markNoDiscard(expr->cond);
     }
@@ -5274,6 +5299,7 @@ namespace das {
     }
     void InferTypes::preVisit(ExprFor *expr) {
         Visitor::preVisit(expr);
+        resolveLoopHintCounts(expr->annotations, expr->at);
         // macro generated invisible variables
         // DAS_ASSERT(expr->visibility.line);
         if (!expr->body && expr != comprehensionFor) {  // a comprehension's embedded for legally has no body until lowering
@@ -6525,6 +6551,14 @@ namespace das {
         return evalAndFoldStringBuilder(expr);
     }
 
+    // src/ast/ARCHITECTURE.md#instance-type-size
+    static void keepOnlyInstanceTypeErrors(Program * program) {
+        auto isInstanceTypeError = [](const Error &e) { return e.cerr == CompilationError::exceeds_instance_type; };
+        auto & errors = program->errors;
+        if (!any_of(errors.begin(), errors.end(), isInstanceTypeError)) return;
+        errors.erase(remove_if(errors.begin(), errors.end(), [&](const Error &e) { return !isInstanceTypeError(e); }), errors.end());
+    }
+
     void inferTypes(Program * program, TextWriter &logs, ModuleGroup &libGroup) {
         program->newLambdaIndex = 1;
         // inferPassesUsed is NOT reset here — parseDaScript resets it once per module
@@ -6606,6 +6640,7 @@ namespace das {
                   "", "",
                   LineInfo(), CompilationError::exceeds_infer_passes);
         }
+        keepOnlyInstanceTypeErrors(program);
     }
 
     void inferTypesDirty(Program * program, TextWriter &logs, bool verbose) {

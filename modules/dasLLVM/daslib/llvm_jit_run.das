@@ -37,20 +37,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x973aa0c21e2860eaul
-
-//! every instruction of `fn`, block by block
-def private for_each_instruction(fn : LLVMOpaqueValue?; blk : block<(inst : LLVMOpaqueValue?)>) {
-    var bb = LLVMGetFirstBasicBlock(fn)
-    while (bb != null) {
-        var inst = LLVMGetFirstInstruction(bb)
-        while (inst != null) {
-            invoke(blk, inst)
-            inst = LLVMGetNextInstruction(inst)
-        }
-        bb = LLVMGetNextBasicBlock(bb)
-    }
-}
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x11607cbafc74ca2aul
 
 [arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
@@ -149,7 +136,8 @@ def private apply_strict_aliasing_to_module(m : LLVMOpaqueModule?) {
 // reopen the freshly written DLL for the install phase + GC stale artifacts - the ONE tail both
 // the monolith and split arms share (the keep-mask decides which cached artifacts survive)
 [macro_function]
-def private reopen_and_gc_dll(var dll : DLLHandle?&; output_path : string; funcs : array<FunctionPtr>;
+def private reopen_and_gc_dll(prog : Program?; var dll : DLLHandle?&; output_path : string;
+                              funcs : array<FunctionPtr>;
                               disabled : array<FunctionPtr>; var uids : UidNodes?; dll_hash_basename : string;
                               keep_objs : array<string>; mine : table<string>) {
     dll.reset()
@@ -158,7 +146,7 @@ def private reopen_and_gc_dll(var dll : DLLHandle?&; output_path : string; funcs
     if (dll.handle == null) {
         panic("LLVM JIT: {output_path}.dll linked but cannot be loaded back - the file is missing or unreadable. On Windows check antivirus quarantine and exclude the .cache/daslang directory from real-time scanning.\n")
     }
-    let (missing, disabling) = get_dll_missing(funcs, disabled, dll, uids)
+    let (missing, disabling) = get_dll_missing(prog, funcs, disabled, dll, uids)
     if (!(missing |> empty()) || !(disabling |> empty())) {
         let names = join([for (mf in missing); "{mf.name}"], ", ")
         panic("LLVM JIT: reopened {output_path}.dll disagrees with what was just written - {length(missing)} function(s) missing or hash-mismatched ({names}), {length(disabling)} disabled-but-present\n")
@@ -229,6 +217,7 @@ def reset_jit_globals_after_failure() {
     g_ctx = null
     g_mod = null
     g_failed = false
+    g_solid_globals = false
     unsafe {
         delete g_str2v
     }
@@ -339,6 +328,7 @@ struct private JitSplitPart {
     obj : string
     obj_final : string
     tag : string
+    solid : bool    //! the partition addresses a solid-context global
 }
 
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#artifact-publish")]
@@ -380,6 +370,13 @@ def private publish_object(tmp, final : string; replace : bool) {
 // live split partitions between codegen and disposal - module-global so the failure path
 // (reset_jit_globals_after_failure) can drain them and a bulk run leaks nothing
 var g_split_parts : array<JitSplitPart>
+
+def private has_solid_part() : bool {
+    for (p in g_split_parts) {
+        return true if (p.solid)
+    }
+    return false
+}
 
 def private dispose_split_part(var p : JitSplitPart; dispose_state : bool) {
     LLVMDisposeTargetMachine(p.tm)
@@ -465,10 +462,11 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         let ptag = empty(pname) ? "main" : pname
         for (fun in buckets[pname]) {
             if (dump_hashes) {
-                to_log(LOG_INFO, "HASHDUMP {ptag} {get_mangled_name(fun)} {get_function_aot_hash(fun)}\n")
+                let aot_hash = get_function_aot_hash(prog, fun)
+                to_log(LOG_INFO, "HASHDUMP {ptag} {get_mangled_name(fun)} {aot_hash}\n")
             }
             chain = (chain ^ hash(get_mangled_name(fun))) * JIT_FNV_PRIME   // a rename must re-key: the symbol lives in the .o
-            chain = (chain ^ get_function_aot_hash(fun)) * JIT_FNV_PRIME
+            chain = (chain ^ get_function_aot_hash(prog, fun)) * JIT_FNV_PRIME
         }
         chain = fold_jit_only_inputs(prog, buckets[pname], chain)
         let pkey = (chain ^ env_salt) * JIT_FNV_PRIME
@@ -518,7 +516,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         g_split_parts |> push(JitSplitPart(ctx = g_ctx, mod = g_mod, engine = g_engine, prim_t = g_prim_t,
             tm = create_default_target_machine(codegen_level, use_host_cpu),
             pbo = create_jit_pass_builder_options(LLVM_INLINE_THRESHOLD),
-            obj = obj, obj_final = obj_final, tag = ptag))
+            obj = obj, obj_final = obj_final, tag = ptag, solid = take_solid_globals()))
     }
     if (target.gen_exe) {
         let ptag = "exe_main"
@@ -560,7 +558,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             g_split_parts |> push(JitSplitPart(ctx = g_ctx, mod = g_mod, engine = g_engine, prim_t = g_prim_t,
                 tm = create_default_target_machine(codegen_level, use_host_cpu),
                 pbo = create_jit_pass_builder_options(LLVM_INLINE_THRESHOLD),
-                obj = obj, obj_final = obj_final, tag = ptag))
+                obj = obj, obj_final = obj_final, tag = ptag, solid = take_solid_globals()))
         }
     }
     if (obj_cache) {
@@ -578,7 +576,13 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             if (sanitize.address) {
                 mark_sanitize_address(p.mod)
             }
-            jit_par_emit_add(p.mod, p.tm, p.pbo, pipeline, lto_run ? "" : p.obj)   // an LTO partition leaves as bitcode: the pool optimizes it and emits no object
+        }
+    }
+    let hide_run = main_ok && !lto_run && has_solid_part()
+    if (main_ok) {
+        for (p in g_split_parts) {
+            // optimize only: LTO leaves as bitcode, a hide run emits in round two
+            jit_par_emit_add(p.mod, p.tm, p.pbo, pipeline, (lto_run || hide_run) ? "" : p.obj)
         }
     }
     let tIr = get_time_usec(phase_tm)
@@ -603,8 +607,21 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             }
             lfns |> push(p)
         }
-        let ok = jit_par_emit_run(split_threads, int(LLVMCodeGenFileType.LLVMObjectFile),
+        var ok = jit_par_emit_run(split_threads, int(LLVMCodeGenFileType.LLVMObjectFile),
             lfns[0], lfns[1], lfns[2], lfns[3], lfns[4], lfns[5], log_jit_time)
+        if (ok && hide_run) {
+            for (p in g_split_parts) {
+                if (p.solid) {
+                    hide_solid_array_bases(p.mod, p.ctx)
+                }
+                if (dump_ir) {
+                    dump_module_ir(dump_to, p.mod)
+                }
+                jit_par_emit_add(p.mod, p.tm, p.pbo, "", p.obj)
+            }
+            ok = jit_par_emit_run(split_threads, int(LLVMCodeGenFileType.LLVMObjectFile),
+                lfns[0], lfns[1], lfns[2], lfns[3], lfns[4], lfns[5], log_jit_time)
+        }
         if (!ok) {
             reset_jit_globals_after_failure()
             panic("LLVM JIT: split parallel optimize+emit failed")
@@ -614,7 +631,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         }
     }
     // phase C - the opt-in IR dump only (workers verified each module post-optimize, pre-emit; cached partitions have no live IR)
-    if (dump_ir) {
+    if (dump_ir && !hide_run) {
         for (p in g_split_parts) {
             dump_module_ir(dump_to, p.mod)
         }
@@ -821,7 +838,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         var recompile_prog = true
         if (use_dll) {
             g_dynamic_lib_handle = get_dll_by_path(output_path)
-            let (missing, disabling) = get_dll_missing(funcs, disabled, g_dynamic_lib_handle, uids)
+            let (missing, disabling) = get_dll_missing(prog, funcs, disabled,
+                                                       g_dynamic_lib_handle, uids)
             let dll_changed = !(missing |> empty() && disabling |> empty())
             recompile_prog = dll_changed || dump_ir || plan.remarks
             if (recompile_prog) {
@@ -885,7 +903,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 // preserves exactly the current link set. The LTO probe's artifact set is one-off:
                 // skip its GC so a probe run cannot evict the normal cache generation.
                 let lto_probe = g_env_jit.jit_probe_lto
-                reopen_and_gc_dll(g_dynamic_lib_handle, output_path, funcs, disabled, uids, lto_probe ? "" : dll_hash_basename, sres.objs, g_published_names)
+                reopen_and_gc_dll(prog, g_dynamic_lib_handle, output_path, funcs, disabled, uids,
+                                  lto_probe ? "" : dll_hash_basename, sres.objs, g_published_names)
             }
         } elif (recompile_prog) {
             jit_has_externals = irgen_functions(ctx, uids, attrs, funcs, jit_flags, jit_mode, prog)
@@ -986,7 +1005,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 emit_failed ||= !write_artifact(g_mod, output_path, JitArtifact.jit_dll, path_to_shared_lib, path_to_linker,
                     linker_string, LINK_WHOLE_LIB, true, debug_info, log_jit_time, opt_level |> uint)
                 let no_keep_objs : array<string>   // monolith artifacts all carry the dll-hash prefix
-                reopen_and_gc_dll(g_dynamic_lib_handle, output_path, funcs, disabled, uids, dll_hash_basename, no_keep_objs, g_published_names)
+                reopen_and_gc_dll(prog, g_dynamic_lib_handle, output_path, funcs, disabled, uids,
+                                  dll_hash_basename, no_keep_objs, g_published_names)
             }
         }
         t_emit = get_time_usec(phase_tm)
