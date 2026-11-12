@@ -26,6 +26,21 @@ let CODEC_ROWS_CTRL = 0.2   //! a stored row held to the next one differs at 0.3
 //! rows in the codec's place would read near 0 (every resident carrier reads 0.95-1.01)
 let CODEC_APPLIED_REL = 0.5
 
+//! whether the environment lets the mirror arm at `kv`: the f32 mirror arms under `DASLLAMA_VK_KV32=1` alone (the in-process ask
+//! is refused by name), every block codec under it unset - false after the loud skip
+def codec_env_arms(t : T?; kv : KVDtype) : bool {
+    let kv32 = g_env_vulkan.vk_kv32 != 0l
+    if (kv == KVDtype.f32 && !kv32) {
+        t |> skip("the f32 mirror arms under DASLLAMA_VK_KV32=1 alone - the arm runs there")
+        return false
+    }
+    if (kv != KVDtype.f32 && kv32) {
+        t |> skip("DASLLAMA_VK_KV32=1 arms the f32 mirror over the {kv} asked - a codec cell needs it unset")
+        return false
+    }
+    return true
+}
+
 //! `blk` over `file` (under models_dir()) loaded with the whole-model route pinned on and the mirror asked at `kv` (the levers put back), inside the
 //! engine's job queue. Skips without the JIT, the model, the armed tier, or where DASLLAMA_VK_KV32=1 armed f32 over the ask.
 def with_codec_model(t : T?; file : string; kv : KVDtype; blk : block<(tr : Model) : void>) {
@@ -76,14 +91,14 @@ def codec_distance_over(t : T?; tr : Model; n : int64; kv : KVDtype; cpu_prefill
     let allowed0 = resident_prefill_allowed()
     set_resident_prefill_allowed(!cpu_prefill)
     var sg <- create_session(tr, kv)
-    let served0 = moe_gpu_resident_prefills()
+    let served0 = gpu_resident_prefills_()
     var gpu <- feed_logits(tr, sg, prompt, toks)
     set_resident_prefill_allowed(allowed0)
     if (cpu_prefill) {
-        t |> equal(moe_gpu_resident_prefills(), served0, "the prompt read on the CPU rails")
+        t |> equal(gpu_resident_prefills_(), served0, "the prompt read on the CPU rails")
         only_pass(t, "pinned_off", "the device served every call but the prompt the pin kept off it")
     } else {
-        t |> equal(moe_gpu_resident_prefills(), served0 + 1l, "the resident window chain served the prompt")
+        t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the prompt")
         served_every_call(t)
     }
     t |> success(moe_gpu_resident_active(), "the driver stayed armed through the run")
@@ -142,9 +157,9 @@ def cell_codec_stored_rows(t : T?; file : string; kv : KVDtype; bars : StoredRow
         var prompt <- resident_prompt(npf)
         var toks <- resident_feed(CODEC_FED_STEPS)
         var sg <- create_session(tr, kv)
-        let served0 = moe_gpu_resident_prefills()
+        let served0 = gpu_resident_prefills_()
         var gpu <- feed_logits(tr, sg, prompt, toks)
-        t |> equal(moe_gpu_resident_prefills(), served0 + 1l, "the resident window chain served the prompt")
+        t |> equal(gpu_resident_prefills_(), served0 + 1l, "the resident window chain served the prompt")
         served_every_call(t)
         moe_gpu_hydrate_session(tr, sg)
         var dev <- layer_rows(tr, sg, 0l, rows)

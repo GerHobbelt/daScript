@@ -28,6 +28,7 @@ require dasllama/dasllama_gpu_math   // softcap_exp - the softcap cells' oracle
 require ?vulkan dasllama/dasllama_vulkan_prefill
 require ?vulkan dasllama/dasllama_vulkan_decode   // da_nsplit - the decode attention's key-split pick the tile-pick cell pins
 require ?vulkan dasllama/dasllama_vulkan_seams
+require ?vulkan dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the tile-pick cell pins the short window's knee
 require ?vulkan dasllama/dasllama_kqformat
 require ?vulkan dasllama/dasllama_convert   // quantize_q8_0_into: the hyper-connection low-rank requant's oracle
 require ?vulkan spirv/spirv_dis   // foreach_inst / count_op_operand_at: the stamp-shape cells' instruction walks
@@ -2144,7 +2145,7 @@ def test_vkd_act_family(t0 : T?) {
                 var q_cls : array<uint>
                 var s_cls : array<float>
                 var h_cls : array<uint>
-                var pc = ActArgs(nelem = uint(nb), act = ACT_OAI, nblk = uint(nb / 32), bias_on = 1u, gboff = 0u, uboff = 0u, brow = uint(brow))
+                var pc = ActArgs(nelem = uint(nb), act = ACT_OAI, nblk = uint(nb / 32), bias_on = 1u, gboff = 0u, brow = uint(brow))
                 with_cell_planes() $(var cp : CellPlanes) {
                     let pg = cp |> in_(gh)
                     let pu = cp |> in_(uh)
@@ -2951,6 +2952,88 @@ def test_vkd_cm2e_batch(t0 : T?) {
 def test_vkd_cm2s_batch(t0 : T?) {
     t0 |> run("cm2 s-tile fmt-0 batch class kernel == the CPU oracle") <| @(t : T?) {
         q8_tile_cell(t, ARM_CM2_S, Q8_CELL_K, 29u, 733u, 5u, 11u)
+    }
+}
+
+//! One short window through the s column split along K (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`): `rows` under the
+//! column's 32 in one region at row 0, `nsplit` 256-aligned chunks (`cm2_chunk`) into the partial planes and the reduce, against the format's
+//! oracle; `control` halves the chunk (the planes cover half of K, every element finite) and must red the bar
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def private short_split_arm(t : T?; tag : string; fmt : int; f : TileFixture; rows, nsplit : int; control : bool;
+                            oracle : function<(wq : array<uint>; wsu : array<uint>; xf : array<uint>; recs : array<uint>; nrec, n, d : int; var y : array<float>) : void>) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let d = TILE_CELL_D
+        let ck = int(cm2_chunk(int64(f.n), int64(nsplit)))
+        verify(ck > 0, "a short-split cell's K takes its 256-aligned chunks")
+        let wgs = ((rows + 31) / 32) * ((d + 127) / 128) * nsplit
+        var inscope sched <- one_region_words(rows, wgs)
+        var inscope y_ref : array<float>
+        y_ref |> resize(rows * d)
+        invoke(oracle, f.wqh, f.wsh, f.xfh, sched, 1, f.n, d, y_ref)
+        with_cell_planes() $(var cp : CellPlanes) {
+            let pwq = cp |> in_plain(f.wqh)
+            let pws = cp |> in_plain(f.wsh)
+            let psc = cp |> in_plain(sched)
+            let pxf = cp |> in_plain(f.xfh)
+            let pad = ((rows + 31) / 32) * 32 - rows   //! the column's rows past the window: a store guard that slips writes there
+            let ppart = cp |> out_(rows * d * nsplit, 0, pad * d * nsplit)
+            let py = cp |> out_(rows * d, 0, pad * d)
+            let planes = fixed_array(pwq, pws, psc, pxf, ppart)
+            var sc = cell_arm_set(ARM_CM2_S, fmt, gather_planes(cp.dev, planes), gather_planes(cp.bytes, planes), gather_planes(cp.hazard_bit, planes))
+            var sr = cp |> cls_set(fixed_array(ppart, py), @@set_splitk_reduce_cls)
+            var pc = BatchArgs(n = uint(f.n), d = uint(d), map_off = 4u, ksplit = uint(control ? ck / 2 : ck))
+            cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
+                cell_arm_enc(ARM_CM2_S, fmt, raw2, h2, sc, pc, int64(wgs))
+                splitk_reduce_enc(raw2, h2, sr, int64(rows * d), int64(nsplit))
+            }
+            var inscope got <- cp |> plane_run(py)
+            let what = "{tag} s-tile short split, {rows} rows in {nsplit} chunks"
+            if (control) {
+                check_exceeds(t, "{what}: the whole-K control", got, y_ref, cm_bar(y_ref))
+            } else {
+                check_rows(t, "{what} vs the CPU oracle", got, y_ref, cm_bar(y_ref), d)
+            }
+            var inscope py_all <- cp |> plane_whole(py)
+            var inscope part_all <- cp |> plane_whole(ppart)
+            t |> equal(sentinel_off(copy_span(py_all, rows * d, pad * d)), 0, "{what}: the output's rows past the window keep their sentinel")
+            t |> equal(sentinel_off(copy_span(part_all, rows * d * nsplit, pad * d * nsplit)), 0, "{what}: the planes past the window's rows keep their sentinel")
+        }
+    }
+}
+
+[test]
+def test_vkd_cm2s_short_split(t0 : T?) {
+    t0 |> run("the s column split along K under 32 rows == the CPU oracle, q8 and every per-format tile row") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (!ensure_q8_batch_cls()) {
+                t |> skip("no Vulkan device")
+                return
+            }
+            if (!cell_arm_served(ARM_CM2_S) || !ensure_splitk_reduce_cls()) {
+                t |> skip("the s column serves only in mode 4 on an NV_coopmat2 device (DASLLAMA_COOPMAT=cm2)")
+                return
+            }
+            let qn = 1024
+            var qwq, qws : array<uint>
+            q8_planes(qn, 43u, 337u, qwq, qws)
+            var qf <- tile_fixture(qn, 32, qwq, qws, 7u, 3u)
+            for (rows in [9, 31]) {
+                short_split_arm(t, "q8", int(KqFmt.q8), qf, rows, 4, false, @@q8f16_gemm_oracle)
+            }
+            short_split_arm(t, "q8", int(KqFmt.q8), qf, 31, 4, true, @@q8f16_gemm_oracle)
+            delete qf
+            var trows <- fmt_tile_rows()
+            for (r in trows) {
+                var wqh, wsuh : array<uint>
+                fmt_tile_planes(r, wqh, wsuh)
+                var f <- tile_fixture(r.n, r.blk_k, wqh, wsuh, 3u, r.xf_add)
+                short_split_arm(t, "{r.fmt}", int(r.fmt), f, 31, fmt_split_ways(f.n), false, r.oracle)
+                delete f
+            }
+            delete trows
+        } else {
+            t |> skip("dasVulkan not present")
+        }
     }
 }
 
@@ -4285,9 +4368,9 @@ def private mx4_gemv_gu_run(t : T?; d, nreg : int; bias : bool) {
             let up = fixed_array(pwq, pws, prg3, pxq, pxs, pyu)
             var s_g = gemv_cls_set(int(KqFmt.mx4), gather_planes(cp.dev, gate), gather_planes(cp.bytes, gate), gather_planes(cp.hazard_bit, gate))
             var s_u = gemv_cls_set(int(KqFmt.mx4), gather_planes(cp.dev, up), gather_planes(cp.bytes, up), gather_planes(cp.hazard_bit, up))
-            var pc = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u, act = act, bias_on = bias ? 1u : 0u, gboff = 0u, uboff = 0u)
+            var pc = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u, act = act, bias_on = bias ? 1u : 0u, gboff = 0u)
             var pc2 = GemvArgs(n = uint(n), d = uint(d), nreg = uint(nreg), ybase = 0u)
-            var pca = ActArgs(nelem = uint(rows), act = act, nblk = uint(nblk), bias_on = bias ? 1u : 0u, gboff = 0u, uboff = 0u, brow = uint(d))
+            var pca = ActArgs(nelem = uint(rows), act = act, nblk = uint(nblk), bias_on = bias ? 1u : 0u, gboff = 0u, brow = uint(d))
             cp |> cell_record() $(raw2 : VkCommandBuffer; var h2 : VkHaz) {
                 enc_mx4_gemv_gu_cls(raw2, h2, s_cls, pc, int64(nblk))
                 gemv_enc(int(KqFmt.mx4), raw2, h2, s_g, pc2, int64(rows))
@@ -6623,10 +6706,9 @@ def test_vkd_dn_cap_tail(t0 : T?) {
                 let pc = cp |> in_plain(capw)
                 let pd = cp |> out_(2 * img + 4)
                 var sc = cp |> cls_set(fixed_array(ps, pm, pc, pd), @@set_dn_cap_tail_cls)
-                let wg = (img + 255) / 256
-                var pa = DnCapTailArgs(cd = uint(cd), taps = uint(taps), row0 = 0u, entry_off = uint(old_off), cap_rec = 0u, cap_hist_off = 0u, wg_per_cap = uint(wg))
+                var pa = DnCapTailArgs(cd = uint(cd), taps = uint(taps), row0 = 0u, entry_off = uint(old_off), cap_rec = 0u, cap_hist_off = 0u)
                 cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
-                    enc_dn_cap_tail_cls(raw, h, sc, pa, int64(wg * 2))
+                    enc_dn_cap_tail_cls(raw, h, sc, pa, dn_cap_tail_wgs(int64(cd), int64(taps)) * 2l)
                 }
                 var got <- cp |> plane_run(pd)
                 for (ci in range(2)) {
@@ -8075,11 +8157,7 @@ def test_vkd_moe_gather_row(t0 : T?) {
             let r0 = 5      //! the window [5, 14) of the 21 bucket rows
             let rows = 9
             let slack = 2   //! rows past the window the dispatch never writes
-            var entry_of_bucket_row : array<uint>   // a permutation of the 21 entries: 5 is coprime to 21
-            entry_of_bucket_row |> resize(nk)
-            for (b in range(nk)) {
-                entry_of_bucket_row[b] = uint((b * 5) % nk)
-            }
+            var entry_of_bucket_row <- gather_row_entries(nk)
             for (n in [100, 256, 300]) {   //! under one stride of the 256 threads, whole strides, a tail
                 var x <- hash_steps(npos * n, 91u)
                 var halves : array<uint16>
@@ -8100,24 +8178,7 @@ def test_vkd_moe_gather_row(t0 : T?) {
                 for (i in range(rows * n)) {
                     got[i] = f16_to_f32(uint(halves[i]))
                 }
-                //! the oracle: row b of the window reads its grid entry's position, rounded to half; the oracle with the
-                //! window at 0 reads other entries and must miss
-                var want, want0 : array<float>
-                want |> resize(rows * n)
-                want0 |> resize(rows * n)
-                for (b in range(rows)) {
-                    let p = int(entry_of_bucket_row[r0 + b]) / k
-                    let p0 = int(entry_of_bucket_row[b]) / k
-                    for (i in range(n)) {
-                        want[b * n + i] = f16r(x[p * n + i])
-                        want0[b * n + i] = f16r(x[p0 * n + i])
-                    }
-                }
-                //! within 1e-3 of the largest magnitude: a half's step at |x| < 1 is under 1e-3, the two conversions round at
-                //! most a step apart; the control moves one expected element by 0.05
-                let bar = Bar(kind = BarKind.rel_of_max, rel = 1e-3, poison_abs = 0.05, poison_at = 0)
-                check(t, "gather row n {n}: the window's rows", got, want, bar, Shape(row_width = n))
-                t |> success(check_count(got, want0, bar) > n, "gather row n {n}: control - the window at 0 reads other positions ({check_count(got, want0, bar)} of {rows * n} off)")
+                gather_row_check(t, "gather row n {n}", got, x, entry_of_bucket_row, n, k, r0, rows)
                 var strayed = 0
                 var first_stray = -1
                 for (i in range(rows * n, (rows + slack) * n)) {
@@ -8132,8 +8193,6 @@ def test_vkd_moe_gather_row(t0 : T?) {
                 delete x
                 delete halves
                 delete got
-                delete want
-                delete want0
             }
             delete entry_of_bucket_row
         } else {
@@ -8155,25 +8214,7 @@ def test_vkd_combine_row(t0 : T?) {
             let nk = npos * k
             let r0 = 4
             let rows = 6   //! the window [4, 10): rows of one expert, one a position, at alternating slots
-            var entry_of_bucket_row : array<uint>   // the window's rows to positions 0..5 at alternating slots, the rest to the entries left
-            entry_of_bucket_row |> resize(nk)
-            var taken : array<bool>
-            taken |> resize(nk)
-            for (b in range(r0, r0 + rows)) {
-                let g = (b - r0) * k + (b % k)
-                entry_of_bucket_row[b] = uint(g)
-                taken[g] = true
-            }
-            var next = 0
-            for (b in range(nk)) {
-                continue if (b >= r0 && b < r0 + rows)
-                while (taken[next]) {
-                    next++
-                }
-                entry_of_bucket_row[b] = uint(next)
-                taken[next] = true
-            }
-            delete taken
+            var entry_of_bucket_row <- combine_row_entries(npos, k, r0, rows)
             var w_packed <- hash_steps(nk, 97u)   // a position's k weights in a row: the layout every dispatch ships
             for (n in [100, 256, 300]) {   //! under one stride of the 256 threads, whole strides, a tail
                 var acc <- hash_steps(npos * n, 71u)
@@ -8192,33 +8233,9 @@ def test_vkd_combine_row(t0 : T?) {
                     delete y
                     y <- cp |> plane_run(pa)
                 }
-                //! the oracle: each window row's weighted down row onto its position; the oracle over the window at 0 (other
-                //! rows, other positions) must miss
-                var want := acc
-                var want0 := acc
-                for (b in range(rows)) {
-                    let g = int(entry_of_bucket_row[r0 + b])
-                    let g0 = int(entry_of_bucket_row[b])
-                    for (i in range(n)) {
-                        want[(g / k) * n + i] += w_packed[g] * down[b * n + i]
-                        want0[(g0 / k) * n + i] += w_packed[g0] * down[b * n + i]
-                    }
-                }
-                //! within 1e-5 of the largest magnitude: one multiply-add per element against the f32 oracle, fused or not,
-                //! rounds the product and the sum once each - under 1e-6 of the magnitude; the control moves one expected
-                //! element by 0.01
-                let bar = Bar(kind = BarKind.rel_of_max, rel = 1e-5, abs_floor = 1e-6, poison_abs = 0.01, poison_at = 2 * n + 3)
                 let tag = "combine row n {n}"
-                check(t, tag, y, want, bar, Shape(row_width = n))
-                t |> success(check_count(y, want0, bar) > n, "{tag}: control - the window at 0 adds other rows onto other positions ({check_count(y, want0, bar)} of {npos * n} off)")
-                var moved = 0
-                for (i in range(n)) {
-                    moved++ if (y[i] != acc[i])
-                }
-                t |> success(moved > n / 2, "{tag}: position 0's row moved off its accumulated input ({moved} of {n})")
+                combine_row_check(t, tag, y, acc, w_packed, down, entry_of_bucket_row, n, k, npos, r0, rows)
                 delete y
-                delete want
-                delete want0
                 //! the region-base arm (`goff`): a bundle's second region starts at chunk row 2 of the dispatch's down rows and at
                 //! grid entry r0 + 2 of the list, so the dispatch over rows 2..5 reads `down_rows[(2 + b) * n]`; the oracle over
                 //! the same rows read from chunk row 0 must miss
@@ -8237,15 +8254,8 @@ def test_vkd_combine_row(t0 : T?) {
                     delete yb
                     yb <- cp |> plane_run(pa)
                 }
-                var wantb := acc
-                var wantb0 := acc
-                for (b in range(rb, rows)) {
-                    let g = int(entry_of_bucket_row[r0 + b])
-                    for (i in range(n)) {
-                        wantb[(g / k) * n + i] += w_packed[g] * down[b * n + i]
-                        wantb0[(g / k) * n + i] += w_packed[g] * down[(b - rb) * n + i]
-                    }
-                }
+                var wantb <- combine_row_oracle(acc, w_packed, down, entry_of_bucket_row, n, k, r0 + rb, rb, rows - rb)
+                var wantb0 <- combine_row_oracle(acc, w_packed, down, entry_of_bucket_row, n, k, r0 + rb, 0, rows - rb)
                 let barb = Bar(kind = BarKind.rel_of_max, rel = 1e-5, abs_floor = 1e-6, poison_abs = 0.01, poison_at = 3 * n + 5)
                 check(t, "{tag}, region base 2", yb, wantb, barb, Shape(row_width = n))
                 t |> success(check_count(yb, wantb0, barb) > n, "{tag}, region base 2: control - the rows read from chunk row 0 miss ({check_count(yb, wantb0, barb)} of {npos * n} off)")
@@ -8467,7 +8477,6 @@ def test_vkd_ar_rq_fused(t0 : T?) {
 }
 
 //! a GEMM pick as "column x chunks x chunk", so a miss prints all three
-def private pick_str(p : tuple<tc : int64; nsplit : int64; ksplit : int64>) : string => "{p.tc}x{p.nsplit}x{p.ksplit}"
 
 [test]
 def test_vk_coopmat_default_and_tile_pick(t0 : T?) {
@@ -8528,6 +8537,18 @@ def test_vk_coopmat_default_and_tile_pick(t0 : T?) {
             t |> equal(batch_tile_edges(int(KqFmt.mx4), 2880l, 512l, true).tc, 32l, "... and mx4")
             t |> equal(cm2_tiles(512l, 512l), 16l)                             // the 1B k/v shape: four m columns of four
             t |> equal(pick_str(cm2_gemm_pick(512l, 512l, 2048l)), "256x4x512")   // ... alone it fills under half the SMs: four l chunks (32 workgroups of 8 steps, 205 units with the reduce, against 320 whole)
+            let saved_knee = vk_split_k_tgs()
+            set_vk_split_k_tgs(0l)
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l)), "32x1x0")   //! the short window off its knee: under the column's rows the wave model splits nothing
+            set_vk_split_k_tgs(256l)
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l)), "32x4x256")   //! ... on it the shared rule splits the 8-workgroup grid into four 256-deep chunks
+            let short_plane = 31l * 1024l * 4l   //! one partial plane of the 31-row, 1024-wide window
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l, 0l, short_plane * 2l)), "32x2x512", "the short split halves to the two planes the scratch holds")
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l, 0l, short_plane * 2l - 1l)), "32x1x0", "... and stays whole where it holds fewer")
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l, 130l)), "32x1x0")   //! ... and keeps it whole where the co-running roles fill the grid past half the knee
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1536l)), "32x2x768")   //! a 1536-deep K stops doubling where the next share would leave the 256-wide chunks
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 32l, 1024l)), "32x1x0")   //! a full column is the wave model's whatever the knee
+            set_vk_split_k_tgs(saved_knee)
             t |> equal(cm2_gemm_pick(512l, 512l, 2048l, 80l).nsplit, 1l)       // ... beside q and the other kv projection (96 in the group): never
             t |> equal(cm2_gemm_pick(2048l, 512l, 2048l).nsplit, 1l)           // the 1B q shape: 32 l tiles in one wave, no split pays
             t |> equal(cm2_gemm_pick(512l, 512l, 2048l, 16l).nsplit, 1l)       // the 35B shexp gate beside up (32 in the group): whole, the pair co-runs
@@ -8614,7 +8635,7 @@ def private moe_router_arm(t : T?; ner : int) {
             let px = cp |> in_(xh)
             let pl = cp |> out_(MR_NPOS * ner)
             var sc = cp |> cls_set(fixed_array(pw, px, pl), @@set_router_gemm_cls)
-            var pc = RouterGemmArgs(npos = uint(MR_NPOS), ne = uint(ner), dim = uint(MR_DIM), woff = uint(ner * MR_DIM), ostride = uint(ner))
+            var pc = RouterGemmArgs(npos = uint(MR_NPOS), ne = uint(ner), dim = uint(MR_DIM), woff = uint(ner * MR_DIM))
             cp |> cell_record() $(raw : VkCommandBuffer; var h : VkHaz) {
                 enc_router_gemm_cls(raw, h, sc, pc, router_gemm_wgs(int64(MR_NPOS), int64(ner)))
             }
@@ -9287,9 +9308,9 @@ def test_vkd_moe_routing(t0 : T?) {
 def test_vkd_gemv_lane_rule(t0 : T?) {
     t0 |> run("gemv_lanes_per_row: the measured lane split per format class and row length") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(vulkan)) {
-            let grid = fixed_array(KqFmt.iq2s, KqFmt.iq2xs, KqFmt.iq2xxs, KqFmt.iq3xxs, KqFmt.iq4xs, KqFmt.iq4nl, KqFmt.iq3s4)
-            //! nv4 decodes its nibbles off a sixteen-entry table, no codebook gather, and rides the lattice split (`gemv_grid_fmt`)
-            let lattice = fixed_array(KqFmt.k2, KqFmt.k3, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.q40, KqFmt.iq3s, KqFmt.nv4)
+            // nv4 decodes its nibbles off a sixteen-entry table like iq4nl, and takes the grid split with it (`gemv_grid_fmt`)
+            let grid = fixed_array(KqFmt.iq2s, KqFmt.iq2xs, KqFmt.iq2xxs, KqFmt.iq3xxs, KqFmt.iq4xs, KqFmt.iq4nl, KqFmt.iq3s4, KqFmt.nv4)
+            let lattice = fixed_array(KqFmt.k2, KqFmt.k3, KqFmt.k4, KqFmt.k5, KqFmt.k6, KqFmt.q40, KqFmt.iq3s)
             //! row length -> (the grid formats' lanes, the k-lattice formats' lanes); 0 = the whole subgroup
             let rows = fixed_array((n = 768l, g = 8u, l = 8u), (n = 1024l, g = 8u, l = 16u), (n = 1536l, g = 8u, l = 16u),
                 (n = 2048l, g = 16u, l = 16u), (n = 3072l, g = 16u, l = 16u), (n = 4096l, g = 16u, l = 0u), (n = 8192l, g = 16u, l = 0u))
@@ -9382,8 +9403,8 @@ def test_vkd_upload_batch(t0 : T?) {
             upload_batch_close()
             t |> success(!upload_batch_is_open(), "the close leaves no batch open")
             var back <- make_host_buf(total, false)
-            run_cmd_sync(g_gpu.device, g_gpu.pool, g_gpu.queue) $(cmd) {
-                cmd_copy_range(boost_value_to_vk(cmd), dev, 0l, back.buf, 0l, total)
+            cmd_one_shot() $(raw; var _h) {
+                cmd_copy_range(raw, dev, 0l, back.buf, 0l, total)
             }
             var wrong = 0l
             unsafe {
@@ -9436,8 +9457,8 @@ def test_vkd_upload_batch(t0 : T?) {
             upload_batch_close()
             t |> success(!upload_batch_is_open(), "the close leaves no batch open")
             var back <- make_host_buf(total, false)
-            run_cmd_sync(g_gpu.device, g_gpu.pool, g_gpu.queue) $(cmd) {
-                cmd_copy_range(boost_value_to_vk(cmd), dev, 0l, back.buf, 0l, total)
+            cmd_one_shot() $(raw; var _h) {
+                cmd_copy_range(raw, dev, 0l, back.buf, 0l, total)
             }
             var wrong = 0l
             var first_wrong = -1l

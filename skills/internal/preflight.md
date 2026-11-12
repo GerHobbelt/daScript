@@ -71,7 +71,7 @@ working-tree copy.
 | `playground-e2e.yml` | `pull_request` and a non-`master` branch push, each touching `site/**`, `web/examples/ui/**`, `utils/internal/bench-stand/site/**`, or the workflow file itself; `workflow_dispatch` | `playwright`: the `site/tests/playground` suite except the specs tagged `@wasm` (`nightly_playground.yml` runs those), against a staged `_site` - section below |
 | `dasweb-verify-browser.yml` | `pull_request` touching `utils/internal/dasweb-verify/browser/**`, `web/examples/ui/samples/data.json`, or the workflow file itself; `workflow_dispatch` | `node_test`: `node --test` in `utils/internal/dasweb-verify/browser` - section below |
 | `dasllama_server_release.yml` | `release: prereleased` of a `dasllama-v*` tag (a daslang tag runs nothing), `workflow_dispatch` (`publish` input), and a branch push editing a non-`.md` file the workflow's `paths:` filter names (the workflow itself, what the bundle carries, `ci/packaging/**`) | four cells (linux x86_64 on ubuntu-22.04, linux arm64 on ubuntu-22.04-arm, darwin arm64, windows x64): daslang with the release modules, `daspkg release --fat x86-avx2 \| arm-neon` of `utils/dasllama-server`, the smoke run from a copy with a fresh HOME (write-protected off Windows), the `dasllama` archive, `.deb` + `.rpm` (linux) and pip wheel with their smokes; a release or a `publish` dispatch uploads the archives to the rolling `dasllama-server` release, and a release also uploads every asset to the dasllama release being cut; then, on a release event only, `pypi_route` + `publish_pypi` by tag shape (`dasllama-vX.Y.Z` to PyPI, any other to TestPyPI), and `publish_manifests` - section below |
-| `release.yml` | `release: prereleased` of a daslang tag (`v*`; a `dasllama-*` tag runs nothing) and `workflow_dispatch` (build + smoke; publishes nothing) | four cells (linux x86_64, linux arm64, darwin26 arm64, windows x86_64): build, the test suite under `-jit`, bundle + smoke, `.deb` / `.rpm` / pip wheel, sha256 per asset, the `.rpm` and wheel smokes, upload; then `pypi_route` + `publish_pypi` by tag shape - section below |
+| `release.yml` | `release: prereleased` of a daslang tag (`v*`; a `dasllama-*` tag runs nothing) and `workflow_dispatch` (build + smoke; publishes nothing) | four cells (linux x86_64 on ubuntu-24.04, linux arm64 on ubuntu-24.04-arm, darwin26 arm64, windows x86_64): build, the `run_build` lane target, bundle + smoke, `.deb` / `.rpm` / pip wheel, sha256 per asset, the `.rpm` and wheel smokes, upload; then `pypi_route` + `publish_pypi` by tag shape - section below |
 | `cpp_mcp_release.yml` | `pull_request` touching `utils/mcp/**`, `utils/common/**`, `ci/make_cpp_mcp_bundle.sh`, `ci/smoke_test_cpp_mcp.sh`, the workflow file or `CMakeLists.txt`, and a `master` push touching the same paths (linux cell only; the push seeds the cell's sccache slot); `workflow_dispatch` (all four cells, no upload); `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | per cell: a lean build of `cpp-mcp` with every external module off, the bundle assembly + smoke, the archive; a release uploads it to the daslang release being cut - section below |
 | `tree_sitter_daslang.yml` | `pull_request` and a `master` push, each touching `tree-sitter-daslang/**` or the workflow file itself | `test` (ubuntu, windows, macos-15), `lint`, and `fuzz` - section below |
 | `tree_sitter_daslang_sources.yml` | `pull_request` and a `master` push, each touching a `.das` file, `tree-sitter-daslang/**`, `ci/tree_sitter_parse_sources.sh`, `ci/tree_sitter_compiler_rejected_sources.txt`, or the workflow file itself | `sources` (ubuntu) - section below |
@@ -325,7 +325,10 @@ stray include. WSL-mirrorable with the workflow's exact commands; otherwise keep
 
 ## release.yml
 
-Each Release cell: release-modules build -> `dastest -jit` over `tests/` -> `cmake --install
+Each Release cell: release-modules build -> "Run tests" (`run_build`, the lane target every
+per-PR cell and the nightly Windows LLVM job run: the JIT sweep in 16-file chunks with `jit.exe`
+pre-filling the DLL cache under Ninja's job count, the interpreter sweep, `test-small`, the AOT
+subset; the isolated retry on a red pass) -> `cmake --install
 --prefix ./daslang_bundle --strip` + zip -> "Smoke-test installed bundle" -> "Build .deb"
 (linux x86_64) -> "Build .rpm" + "Smoke-test .rpm" (both linux cells; `rpm` and `cpio` come
 from apt, no Fedora runner) -> "Set up Python for the wheel" -> "Build pip wheel" ->
@@ -339,8 +342,26 @@ the scoop manifest to `borisbat/homebrew-daslang` and `borisbat/scoop-daslang` w
 `PACKAGING_TOKEN` secret, a token that can push to both. The packaging scripts are `ci/packaging/`
 (`README.md` there is the per-release ritual).
 
+A release cell builds and tests cold on a 4-core hosted runner, so it restores, read-only (a
+save from a release ref lands on `refs/tags/...` where nothing reads it), the master-seeded
+slot of the lane whose configure is nearest the release-modules build, listing exactly the
+paths that lane saves - the path set is part of a cache's version, a different list is a miss.
+Windows reads `nightly.yml`'s `build_windows_release_llvm_nightly` slot and linux x86_64
+`build.yml`'s `bundle_smoke` slot: sccache objects only, so those two cells' JIT sweeps fill the
+DLL cache themselves through the chunked `jit.exe` prefill. The linux x86_64 cell and
+`bundle_smoke` both pin `ubuntu-24.04`, never `ubuntu-latest`: a bundle carries the glibc floor
+of the image that built it (`manylinux_2_38` on the wheel, `ci/packaging/README.md`), and
+sccache objects from another image's compiler never hit. Linux arm64 and macOS read the build
+matrix's Release slot: sccache objects, the JIT DLL directories (`.cache/daslang/_anon_*`) and
+the dastest result cache, and the next step deletes the result cache - a release runs every
+test against its own binary. The configure passes `DAS_TEST_BUDGETS` (the job env), the four
+dastest whole-suite watchdogs: 3600 s for a first pass, double `tests/CMakeLists.txt`'s
+defaults, which fired near the end of a green cold pass; 5400 s isolated, the interpreter
+default and 1.5x the JIT one.
+
 | CI step | Local mirror |
 |---|---|
+| Run tests | `cmake --build build --config Release --target run_build` (the `build.yml` cells' Test step) |
 | Install binaries + Smoke-test installed bundle | `cmake --build build --config Release --target check_bundle_smoke` (the `build.yml` `bundle_smoke` gate) |
 | Build .deb | linux only: `bash ci/packaging/deb_build.sh build/daslang_bundle <tag> <out>`; the control file alone, any unix: `cmake --build build --config Release --target check_deb_control` |
 | Build .rpm + Smoke-test .rpm | linux with `rpm`: `bash ci/packaging/rpm_build.sh build/daslang_bundle <tag> <out>`, then the smoke by hand - `rpm -qpl` naming `/usr/bin/daslang` and `/usr/bin/daslang-live`, `rpm2cpio <rpm> \| cpio -idm` in a scratch dir, `./opt/daslang/bin/daslang --version`, `readlink usr/bin/daslang` = `/opt/daslang/bin/daslang`; the spec alone, any unix: `cmake --build build --config Release --target check_rpm_spec` |

@@ -76,7 +76,8 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   `[init]`-only side-effect requires (arch registrations, GPU tiers, and any module that
   requires the engine back, which the umbrella therefore hosts to break the cycle).
 - **`dasllama_blocks.das`** - the std/dense/MoE transformer block kernels, decode and prefill,
-  plus the two default block sets the arch files bind. `forward()` never names a kernel here - it
+  plus the two default block sets the arch files bind, and the embedding forward that pools those blocks' rows: the
+  context's embed session pool (`embed_pool_take`), `embed_` / `embed_batch_` and their windows (`EMBED_WINDOW_ROWS`). `forward()` never names a kernel here - it
   dispatches through the `ArchBlocks` function pointers, which is why the family lives outside the
   hub with no hook.
 - **`dasllama_moe.das`** - MoE expert routing and dispatch: the top-k router, per-expert FFN
@@ -191,7 +192,8 @@ reference below the indexer's `indexer_top_k` budget.
   globals, and the paths derived from them: the per-user `~/.dasllama` directory and the config
   lookup the server, its CLI and the exchange share.
 - **`dasllama_fat_start.das`** - a fat exe's first start: the runtime-section snapshot the tuner's
-  kernel half also writes, the Metal twin crown race (synthetic, no model), the first-start hook
+  kernel half also writes, the Metal twin crown race and the three homes' short-window knee races
+  (`dasllama_metal_knee_race`, `dasllama_vulkan_knee_race`, `dasllama_cuda_knee_race`; synthetic, no model), the first-start hook
   it registers with the box-profile apply, and the per-user sidecar placement - the path, the
   one-time adoption of a sidecar beside the exe, and the placement hook the apply runs first
   (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`). The placement hook is optional, unlike a

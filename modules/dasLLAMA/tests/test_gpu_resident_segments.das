@@ -30,8 +30,7 @@ require _resident_feed
 // row still within the bar of the device-prefilled references. Never more live host-cached sessions than regions: a
 // later prefill would take a live session's region, which the engine leaves to the scheduler's pin.
 // Every cell skips off the JIT, without DASLLAMA_GPU=1 on a device the driver serves, without its file under
-// models_dir(), or on a card whose room the plan does not fit at two regions; the recurrent and E-series cells also skip
-// under DASLLAMA_CUDA=1 (that home serves the dense slice alone).
+// models_dir(), or on a card whose room the plan does not fit at two regions.
 
 [init]
 def private allow_cpu_prefill_intent() {
@@ -113,7 +112,7 @@ def private tails_as_segments(t : T?; tr : Model; ta, tb : int64; what : string)
     open_session(tr, sa, open_a)
     open_session(tr, sb, open_b)
     let sw0 = segment_windows()
-    let pf0 = moe_gpu_resident_prefills()
+    let pf0 = gpu_resident_prefills_()
     var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
     var chunks : array<array<int64>>
     chunks |> reserve(2l)
@@ -122,7 +121,7 @@ def private tails_as_segments(t : T?; tr : Model; ta, tb : int64; what : string)
     eval_segments_(tr, sess, chunks)
     sess |> clear()
     t |> equal(segment_windows() - sw0, shared_windows(ta), "{what}: the two tails rode one segmented call, {shared_windows(ta)} window holding both segments at the {pf_window_rows()}-row window{seg_counter()}")
-    t |> equal(moe_gpu_resident_prefills() - pf0, 2l, "{what}: the driver counted a prefill a segment")
+    t |> equal(gpu_resident_prefills_() - pf0, 2l, "{what}: the driver counted a prefill a segment")
     t |> equal(sa.n_past, OPEN_ROWS + ta, "{what}: session A's position moved by its tail")
     t |> equal(sb.n_past, OPEN_ROWS + tb, "{what}: session B's position moved by its tail")
     var got_a <- steps_after(tr, sa, toks)
@@ -188,11 +187,11 @@ def private owner_first_cell(t : T?; tr : Model) {
     chunks |> push_clone(tail_a)
     chunks |> push_clone(open_b)
     let sw0 = segment_windows()
-    let pf0 = moe_gpu_resident_prefills()
+    let pf0 = gpu_resident_prefills_()
     eval_segments_(tr, sess, chunks)
     sess |> clear()
     t |> equal(segment_windows() - sw0, 1l, "an owner's continuation beside a session with no region: one segmented window (the owner bound first, the free region the newcomer's){seg_counter()}")
-    t |> equal(moe_gpu_resident_prefills() - pf0, 2l, "... a prefill a segment")
+    t |> equal(gpu_resident_prefills_() - pf0, 2l, "... a prefill a segment")
     let got_a <- steps_after(tr, sa, toks)
     hold_rows(t, "the owner's tail beside a newcomer's opening", got_a, want_a)
     unsafe {
@@ -223,13 +222,13 @@ def private outnumber_cell(t : T?; tr : Model) {
     chunks |> push_clone(open_b)
     chunks |> push_clone(open_c)
     let sw0 = segment_windows()
-    let pf0 = moe_gpu_resident_prefills()
+    let pf0 = gpu_resident_prefills_()
     let passes0 <- gpu_cpu_passes_()
     eval_segments_(tr, sess, chunks)
     sess |> clear()
     let passes1 <- gpu_cpu_passes_()
     t |> equal(segment_windows() - sw0, 0l, "three segments over two regions, one of them owned: no segmented window{seg_counter()}")
-    t |> equal(moe_gpu_resident_prefills() - pf0, 3l, "... the fallback served each segment alone on the driver")
+    t |> equal(gpu_resident_prefills_() - pf0, 3l, "... the fallback served each segment alone on the driver")
     t |> equal(length(passes1), length(passes0), "... and the declined call counted no pass ({passes1})")
     unsafe {
         delete sess
@@ -296,7 +295,7 @@ def private decline_cell(t : T?; tr : Model) {
         sess |> push(unsafe(addr(sessions[i])))
     }
     let sw0 = segment_windows()
-    let pf0 = moe_gpu_resident_prefills()
+    let pf0 = gpu_resident_prefills_()
     let pinned = pass_count("pinned_off")
     let allowed = resident_prefill_allowed()
     set_resident_prefill_allowed(false)
@@ -304,7 +303,7 @@ def private decline_cell(t : T?; tr : Model) {
     set_resident_prefill_allowed(allowed)
     sess |> clear()
     t |> equal(segment_windows() - sw0, 0l, "under the prefill pin the sessions rode no segmented window{seg_counter()}")
-    t |> equal(moe_gpu_resident_prefills() - pf0, 0l, "... and the driver counted no prefill (the served cells' counter's control)")
+    t |> equal(gpu_resident_prefills_() - pf0, 0l, "... and the driver counted no prefill (the served cells' counter's control)")
     t |> equal(pass_count("pinned_off") - pinned, 2l, "the engine ran each session alone, each passed to the CPU rails as pinned off")
     //! the steps on both sessions before any reference session takes a region: two live host-cached sessions a region each
     var got : array<array<array<float>>>
@@ -382,12 +381,12 @@ def private decline_arms_cell(t : T?; tr : Model) {
         sb.ds_active = true
         var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
         let sw0 = segment_windows()
-        let pf0 = moe_gpu_resident_prefills()
+        let pf0 = gpu_resident_prefills_()
         let passes0 = pass_total()
         eval_segments_(tr, sess, opens)
         sess |> clear()
         t |> equal(segment_windows() - sw0, 0l, "a session adding deepstack slices: no segmented window on an override with no slice-add arm{seg_counter()}")
-        t |> equal(moe_gpu_resident_prefills() - pf0, 1l, "... the other session's segment ran alone on the driver")
+        t |> equal(gpu_resident_prefills_() - pf0, 1l, "... the other session's segment ran alone on the driver")
         t |> equal(pass_total() - passes0, 0l, "... and the deepstack session took the CPU prefill loop with no pass counted")
         sb.ds_active = false
         unsafe {
@@ -428,18 +427,6 @@ def test_gpu_resident_segments_llama_1b_q8(t : T?) {
 [test]
 def test_gpu_resident_segments_llama_1b_k(t : T?) {
     segments_cells(t, "Llama-3.2-1B-Instruct-Q4_K_M.gguf")
-}
-
-//! the segmented window on a recurrent model: each segment's recurrent rows conv and scan over its own region's slot, a tail
-//! shorter than the conv taps among them; a NextN carrier's carry lands a row a segment, a routed model routes every row
-//! the CUDA home declines an E-series carrier (the per-layer embeddings), so under its ask that cell skips: the whole-model
-//! driver these cells assert armed is that home
-def private cuda_declines_eseries(t : T?) : bool {
-    if (gpu_want_cuda()) {
-        t |> skip("the CUDA home declines the E-series - this carrier's segmented window is the Vulkan home's")
-        return true
-    }
-    return false
 }
 
 //! a fresh device-home session adopts `claim` at `at` - a checkpoint row's position - continues the tail past it and takes `STEPS`
@@ -485,7 +472,7 @@ def private captures_cell(t : T?; tr : Model) {
     let stop_b1 = OPEN_ROWS + 20l
     sa.dn_stops <- [stop_a]
     sb.dn_stops <- [stop_b0, stop_b1]
-    let pf0 = moe_gpu_resident_prefills()
+    let pf0 = gpu_resident_prefills_()
     var sess <- [unsafe(addr(sa)), unsafe(addr(sb))]
     var chunks : array<array<int64>>
     chunks |> reserve(2l)
@@ -493,7 +480,7 @@ def private captures_cell(t : T?; tr : Model) {
     chunks |> push_clone(tail_b)
     eval_segments_(tr, sess, chunks)
     sess |> clear()
-    t |> equal(moe_gpu_resident_prefills() - pf0, 2l, "captures: the driver counted a prefill a segment")
+    t |> equal(gpu_resident_prefills_() - pf0, 2l, "captures: the driver counted a prefill a segment")
     t |> equal(long_length(sa.dn_captures), 1l, "captures: session A's stop captured inside the segmented call")
     t |> equal(long_length(sb.dn_captures), 2l, "captures: session B's two stops captured inside the segmented call")
     sa.dn_captures |> resize(0)
@@ -534,9 +521,7 @@ def private recurrent_segments_cells(t : T?; file : string) {
         segments_cell(t, tr)
         tails_as_segments(t, tr, 2l, TAIL_B, "a tail under the conv taps")   //! the ring's leading rows off the history segment A continues
         tails_as_segments(t, tr, LONG_TAIL, LONG_TAIL, "tails past one window")
-        if (!gpu_want_cuda()) {   //! the CUDA home installs no snapshot seats, so a prefill asks no checkpoint captures of it
-            captures_cell(t, tr)
-        }
+        captures_cell(t, tr)
     }
     g_seg_bar_rel = SPLIT_BAR_REL
     set_resident_prefill_allowed(allowed)
@@ -567,7 +552,7 @@ def test_gpu_resident_segments_hybrid_moe(t : T?) {
 def test_gpu_resident_segments_gemma4_e2b(t : T?) {
     let file = "gemma-4-E2B-it-Q8_0.gguf"
     let path = path_join(models_dir(), file)
-    return if (!family_on(t, "gemma4e") || cuda_declines_eseries(t) || !resident_ready(t, path))
+    return if (!family_on(t, "gemma4e") || !resident_ready(t, path))
     with_gpu_resident_embed(1) {   //! the segmented window reads the side rows' ids: the load gathers the token table on the device
         var tr <- load_resident(path, 2l)
         if (resident_admitted(t, "the whole-model driver armed on {file} (the load log names any decline)", "")) {
