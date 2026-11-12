@@ -26,7 +26,7 @@ extern char ** environ;
 
 #define DAS_POPEN_TIMEOUT 0x7FFFFF01
 // process_poll / process_wait return this while the child is still running: INT32_MIN, a value no
-// signal number and no ordinary exit code takes (a Windows process could return 0x80000000 on purpose).
+// exit code takes, signalled (128 + N) or ordinary (a Windows process could return 0x80000000 on purpose).
 #define DAS_PROCESS_RUNNING (-2147483647-1)
 
 MAKE_TYPE_FACTORY(clock, das::Time)// use MAKE_TYPE_FACTORY out of namespace. Some compilers not happy otherwise
@@ -237,6 +237,7 @@ namespace das {
     #define GENERATE_IO_STUB { context->throw_error_at(at, "%s is not implemented (because DAS_NO_FILEIO is enabled)", __FUNCTION__); }
     void builtin_fprint(const FILE *f, const char *text, Context *context, LineInfoArg *at) GENERATE_IO_STUB
     void builtin_fclose ( const FILE * f, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
+    void builtin_fopen_with ( const char *, const char *, const TBlock<void, const FILE *> &, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     void builtin_fflush ( const FILE * f, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     bool builtin_try_fflush ( const FILE * ) { return false; }
     bool builtin_try_lock_file ( const FILE * ) { return false; }
@@ -413,6 +414,12 @@ namespace das {
 #include <cerrno>            // errno for non-blocking process_drain
 
 namespace das {
+#ifndef _WIN32
+    static int childExitCode ( int status ) {
+        return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : status;
+    }
+#endif
+
     void builtin_sleep ( uint32_t msec ) {
 #if defined(_WIN32)
         _sleep(msec);
@@ -562,6 +569,17 @@ namespace das {
     void builtin_fclose ( const FILE * f, Context * context, LineInfoArg * at ) {
         if ( !f ) context->throw_error_at(at, "can't fclose NULL");
         fclose((FILE *)f);
+    }
+
+    void builtin_fopen_with ( const char * name, const char * mode, const TBlock<void, const FILE *> & blk, Context * context, LineInfoArg * at ) {
+        const FILE * f = builtin_fopen(name, mode, context, at);
+        vec4f args[1];
+        args[0] = cast<const FILE *>::from(f);
+        bool ok = context->runWithCatch([&]() {
+            context->invoke(blk, args, nullptr, at);
+        });
+        if ( f ) fclose((FILE *)f);
+        if ( !ok ) context->rethrow();
     }
 
     void builtin_fflush ( const FILE * f, Context * context, LineInfoArg * at ) {
@@ -723,8 +741,11 @@ namespace das {
         array_mark_locked(arr, data, uint64_t(st.st_size));
         vec4f args[1];
         args[0] = cast<Array *>::from(&arr);
-        context->invoke(blk, args, nullptr, at);
+        bool ok = context->runWithCatch([&]() {
+            context->invoke(blk, args, nullptr, at);
+        });
         munmap(data, size_t(st.st_size));
+        if ( !ok ) context->rethrow();
     }
 
     // split fmap (the prepared-model-image loader): the mapping OUTLIVES the call — the caller
@@ -1229,11 +1250,11 @@ namespace das {
         {
             lock_guard<mutex> lock(mtx);
             auto t = pclose(f);
-            return WIFEXITED(t) ? WEXITSTATUS(t) : WIFSIGNALED(t) ? WTERMSIG(t) : t;
+            return childExitCode(t);
         }
 #else
         auto t = pclose(f);
-        return WIFEXITED(t) ? WEXITSTATUS(t) : WIFSIGNALED(t) ? WTERMSIG(t) : t;
+        return childExitCode(t);
 #endif
     }
 
@@ -1379,7 +1400,7 @@ namespace das {
         fclose(f);
         watchdog.join();
         if ( timedOut ) return DAS_POPEN_TIMEOUT;
-        return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : status;
+        return childExitCode(status);
 #endif
     }
 
@@ -1841,7 +1862,7 @@ namespace das {
         fclose(f);
         if ( watchdog.joinable() ) watchdog.join();
         if ( timedOut ) return DAS_POPEN_TIMEOUT;
-        return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : status;
+        return childExitCode(status);
 #endif
     }
 
@@ -2037,7 +2058,7 @@ namespace das {
         waitpid(pid, &status, 0);
         if ( drain.joinable() ) drain.join();
         if ( fStdout ) fclose(fStdout);
-        return WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : status;
+        return childExitCode(status);
 #endif
     }
 
@@ -2233,8 +2254,7 @@ namespace das {
         pid_t r = waitpid(p->pid, &status, WNOHANG);
         if ( r == 0 ) return DAS_PROCESS_RUNNING;
         p->reaped = true;
-        p->exitCode = r < 0 ? -1
-            : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? WTERMSIG(status) : status;
+        p->exitCode = r < 0 ? -1 : childExitCode(status);
         return p->exitCode;
 #endif
     }
@@ -2255,8 +2275,7 @@ namespace das {
             pid_t r = waitpid(p->pid, &status, WNOHANG);
             if ( r > 0 ) {
                 p->reaped = true;
-                p->exitCode = WIFEXITED(status) ? WEXITSTATUS(status)
-                    : WIFSIGNALED(status) ? WTERMSIG(status) : status;
+                p->exitCode = childExitCode(status);
                 return p->exitCode;
             }
             if ( r < 0 ) { p->reaped = true; p->exitCode = -1; return -1; }
@@ -3306,6 +3325,9 @@ namespace das {
             addExtern<DAS_BIND_FUN(builtin_fclose)>(*this, lib, "fclose",
                 SideEffects::modifyExternal, "builtin_fclose")
                     ->args({"file","context","line"});
+            addExtern<DAS_BIND_FUN(builtin_fopen_with)>(*this, lib, "fopen",
+                SideEffects::modifyExternal, "builtin_fopen_with")
+                    ->args({"name","mode","blk","context","line"});
             addExtern<DAS_BIND_FUN(builtin_fflush)>(*this, lib, "fflush",
                 SideEffects::modifyExternal, "builtin_fflush")
                     ->args({"file","context","line"});

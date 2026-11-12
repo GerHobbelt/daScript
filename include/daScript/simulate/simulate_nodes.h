@@ -1502,6 +1502,65 @@ SIM_NODE_AT_VECTOR(Float, float)
 #undef  EVAL_NODE
     };
 
+    // FUNCTION CALL, counted against max_framed_call_depth
+
+    struct SimNode_CallCheckedAny : SimNode_CallBase {
+        SimNode_CallCheckedAny ( const LineInfo & at ) : SimNode_CallBase(at,"") {}
+        virtual SimNode * visit ( SimVisitor& vis ) override;
+    };
+
+    template <int argCount>
+    struct SimNode_CallChecked : SimNode_CallCheckedAny {
+        SimNode_CallChecked ( const LineInfo & at ) : SimNode_CallCheckedAny(at) {}
+        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f argValues[argCount ? argCount : 1];
+            EvalBlock<argCount>::eval(context, arguments, argValues);
+            context.enterCheckedFramedCall(debugInfo, fnPtr);
+            auto res = context.call(fnPtr, argValues, &debugInfo);
+            context.framedCallDepth --;
+            return res;
+        }
+#define EVAL_NODE(TYPE,CTYPE)\
+        virtual CTYPE eval##TYPE ( Context & context ) override {                               \
+                DAS_PROFILE_NODE \
+                vec4f argValues[argCount ? argCount : 1];                                       \
+                EvalBlock<argCount>::eval(context, arguments, argValues);                       \
+                context.enterCheckedFramedCall(debugInfo, fnPtr);                                     \
+                auto res = context.call(fnPtr, argValues, &debugInfo);                          \
+                context.framedCallDepth --;                                                           \
+                return cast<CTYPE>::to(res);                                                    \
+        }
+        DAS_EVAL_NODE
+#undef  EVAL_NODE
+    };
+
+    template <>
+    struct SimNode_CallChecked<-1> : SimNode_CallCheckedAny {
+        SimNode_CallChecked ( const LineInfo & at ) : SimNode_CallCheckedAny(at) {}
+        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgs(context, argValues);
+            context.enterCheckedFramedCall(debugInfo, fnPtr);
+            auto res = context.call(fnPtr, argValues, &debugInfo);
+            context.framedCallDepth --;
+            return res;
+        }
+#define EVAL_NODE(TYPE,CTYPE) \
+        virtual CTYPE eval##TYPE ( Context & context ) override { \
+                DAS_PROFILE_NODE \
+                vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS]; \
+                evalArgs(context, argValues); \
+                context.enterCheckedFramedCall(debugInfo, fnPtr); \
+                auto res = context.call(fnPtr, argValues, &debugInfo); \
+                context.framedCallDepth --; \
+                return cast<CTYPE>::to(res); \
+        }
+        DAS_EVAL_NODE
+#undef  EVAL_NODE
+    };
+
     // FUNCTION CALL with copy-or-move-on-return
 
     struct SimNode_CallAndCopyOrMoveAny : SimNode_CallBase {
@@ -1532,6 +1591,45 @@ SIM_NODE_AT_VECTOR(Float, float)
             vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
             evalArgs(context, argValues);
             return cast<char*>::to(context.callWithCopyOnReturn(fnPtr, argValues, cmres, &debugInfo));
+        }
+    };
+
+    // FUNCTION CALL with copy-or-move-on-return, counted against max_framed_call_depth
+
+    struct SimNode_CallAndCopyOrMoveCheckedAny : SimNode_CallBase {
+        SimNode_CallAndCopyOrMoveCheckedAny(const LineInfo& at) : SimNode_CallBase(at,"") {}
+        virtual SimNode* visit(SimVisitor& vis) override;
+    };
+
+    template <int argCount>
+    struct SimNode_CallAndCopyOrMoveChecked : SimNode_CallAndCopyOrMoveCheckedAny {
+        DAS_PTR_NODE;
+        SimNode_CallAndCopyOrMoveChecked ( const LineInfo & at ) : SimNode_CallAndCopyOrMoveCheckedAny(at) {}
+        __forceinline char * compute ( Context & context ) {
+                DAS_PROFILE_NODE
+                auto cmres = cmresEval->evalPtr(context);
+                vec4f argValues[argCount ? argCount : 1];
+                EvalBlock<argCount>::eval(context, arguments, argValues);
+                context.enterCheckedFramedCall(debugInfo, fnPtr);
+                auto res = context.callWithCopyOnReturn(fnPtr, argValues, cmres, &debugInfo);
+                context.framedCallDepth --;
+                return cast<char *>::to(res);
+        }
+    };
+
+    template <>
+    struct SimNode_CallAndCopyOrMoveChecked<-1> : SimNode_CallAndCopyOrMoveCheckedAny {
+        DAS_PTR_NODE;
+        SimNode_CallAndCopyOrMoveChecked(const LineInfo& at) : SimNode_CallAndCopyOrMoveCheckedAny(at) {}
+        __forceinline char* compute(Context& context) {
+            DAS_PROFILE_NODE
+            auto cmres = cmresEval->evalPtr(context);
+            vec4f argValues[DAS_MAX_FUNCTION_ARGUMENTS];
+            evalArgs(context, argValues);
+            context.enterCheckedFramedCall(debugInfo, fnPtr);
+            auto res = context.callWithCopyOnReturn(fnPtr, argValues, cmres, &debugInfo);
+            context.framedCallDepth --;
+            return cast<char*>::to(res);
         }
     };
 
@@ -2834,15 +2932,23 @@ SIM_NODE_AT_VECTOR(Float, float)
 
     // GOTO LABEL
     struct SimNode_Goto : SimNode {
-        SimNode_Goto ( const LineInfo & at, SimNode * lab ) : SimNode(at), subexpr(lab) {}
+        SimNode_Goto ( const LineInfo & at, SimNode * lab, const uint8_t * known, uint32_t totalKnown )
+            : SimNode(at), subexpr(lab), knownLabels(known), totalKnownLabels(totalKnown) {}
         virtual SimNode * visit ( SimVisitor & vis ) override;
+        virtual SimNode * copyNode ( Context & context, NodeAllocator * code ) override;
         DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override {
             DAS_PROFILE_NODE
-            context.gotoLabel = subexpr->evalInt(context);
+            int32_t label = subexpr->evalInt(context);
+            if ( knownLabels && (uint32_t(label)>=totalKnownLabels || !knownLabels[label]) ) {
+                context.throw_error_at(debugInfo, "invalid label index %i", label);
+            }
+            context.gotoLabel = label;
             context.stopFlags |= EvalFlags::jumpToLabel;
             return v_zero();
         }
         SimNode * subexpr = nullptr;
+        const uint8_t * knownLabels = nullptr;
+        uint32_t totalKnownLabels = 0;
     };
 
     // BREAK
@@ -2902,6 +3008,17 @@ SIM_NODE_AT_VECTOR(Float, float)
                 context.throw_error_at(debugInfo,"dereferencing null pointer%s", errorMessage);
             }
             return ptr;
+        }
+        SimNode * subexpr;
+    };
+
+    struct DAS_API SimNode_ReinterpretSlot : SimNode {
+        SimNode_ReinterpretSlot ( const LineInfo & at, SimNode * s )
+            : SimNode(at), subexpr(s) {}
+        virtual SimNode * visit ( SimVisitor & vis ) override;
+        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override {
+            DAS_PROFILE_NODE
+            return subexpr->eval(context);
         }
         SimNode * subexpr;
     };

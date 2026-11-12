@@ -112,7 +112,7 @@ bitcode and the link runs lld LTO - a dev probe artifact), `DAS_JIT_X64_FORCE_FE
 and `cpu_supports`-based tune eligibility all follow), `DAS_JIT_BASELINE` (build for a CPU class
 instead of the box - the machine, the gates, the tune ladder and the cache keys all follow;
 `ARCHITECTURE_TARGET_FEATURES.md` sec.10), `--jit-debug` / `-g` (emit DWARF or CodeView debug
-info and promote every argument to a stack slot for it; `ARCHITECTURE_DEBUG_INFO.md` sec.12), `--jit-compile-only` / `options jit_compile_only` (build, verify and optimize, then write, load and install nothing - the program runs interpreted; under a `--jit-target` cross triple it also keeps the `[tune]` grid a cross artifact would stamp as reference bodies, which is what the emission dump inspects), `--jit-sanitize` / `options jit_sanitize` (`address` runs LLVM's `asan` pass after the optimizer on functions marked `sanitize_address`; `undefined` runs `bounds-checking`; a sanitizer host defaults to its own, `none` to nothing; an exe or a library links with `-fsanitize=` for the host's sanitizers and the requested ones, through `clang++` unless a linker is named; an ASan host lowers every array push to the runtime call, which keeps the buffer's container annotation - `src/misc/ARCHITECTURE.md` sec.10), and the
+info and promote every argument to a stack slot for it; `ARCHITECTURE_DEBUG_INFO.md` sec.12), `--jit-remarks` / `--jit-remarks-missed` / `--jit-remarks-analysis` (LLVM's `-pass-remarks*` regexes, parsed once per process with the other JIT cl::opts: the matching passes' optimization remarks print to stderr, and codegen runs past the DLL and obj caches so every function's passes run), `--jit-compile-only` / `options jit_compile_only` (build, verify and optimize, then write, load and install nothing - the program runs interpreted; under a `--jit-target` cross triple it also keeps the `[tune]` grid a cross artifact would stamp as reference bodies, which is what the emission dump inspects), `--jit-sanitize` / `options jit_sanitize` (`address` runs LLVM's `asan` pass after the optimizer on functions marked `sanitize_address`; `undefined` runs `bounds-checking`; a sanitizer host defaults to its own, `none` to nothing; an exe or a library links with `-fsanitize=` for the host's sanitizers and the requested ones, through `clang++` unless a linker is named; an ASan host lowers every array push to the runtime call, which keeps the buffer's container annotation - `src/misc/ARCHITECTURE.md` sec.10), and the
 runtime escape API `tune_suppress_mint(knob)` (a library `[init]` suppresses the auto/restart mint; the
 caller passes the knob name it acts for). The announce contract: an override announces at the point it
 CHANGES THE OUTCOME - at least one line naming the knob (its env spelling, or the caller-supplied knob
@@ -195,10 +195,12 @@ shared one): the mangled-name hash is static, and the offset it names is added t
 globals base, which is what a cross-context call needs - the same JIT function runs on any context
 of the program, each with its own base, so the address cannot be baked. The emitter
 (`visitExprVar`, `daslib/llvm_jit.das`) emits the call where the variable is used and declares it
-`memory(none)` (`daslib/llvm_jit_common.das`): the result depends on nothing but its arguments for
-the lifetime of the context, so LLVM CSEs one use against a dominating one, hoists a loop's lookup
-into the preheader, and - the call not being `speculatable` - never moves it ahead of a branch, so
-a global written on one branch is looked up on that branch only. Every access to a global in a
+`memory(none)` and `speculatable` (`daslib/llvm_jit_common.das`): the result depends on nothing but
+its arguments for the lifetime of the context, and the probe neither traps nor writes, so LLVM CSEs
+one use against a dominating one and hoists a loop's lookup into the preheader even when the access
+sits on one arm of a branch inside the loop - one probe per call instead of one per taken iteration.
+Outside a loop the optimizer does not speculate a call, so a global written on one branch of
+straight-line code is still looked up on that branch only. Every access to a global in a
 function therefore shares one base pointer, which is what lets LLVM see `xs[j]` and `xs[j + 1]` as
 adjacent. Under `options solid_context` the address is instead `context->globals + stackTop`,
 computed once per function in the entry block.
@@ -211,3 +213,51 @@ compile error - therefore prints on the run that wrote the record and on no late
 assertion that such a line is absent passes on a hit whatever the macro would do. A line printed
 after the front end - by the backend or by the runtime guard, such as the `LLVM JIT:` announce,
 the covered-box announce or `re-tuning (--tune)` - prints on every run, hit or miss.
+
+## 13. Alias information: typed by class, parameters by promise {#pointer-alias-model}
+
+Every load and store of a jitted function carries a TBAA tag for the class of the LLVM type it
+accesses (`apply_strict_aliasing_to_module`, `daslib/llvm_jit_run.das`, before the optimizer):
+`float` and `double` are each a class, every integer wider than a byte, every pointer and `half`
+share one, and bytes, bools, vectors and aggregates carry no tag and alias everything, as `char`
+does in C. The integers share a class because the emitter itself widens them - `memset16` writes
+its pattern as `i32`, a pointer stored is read back as a word, an f16 scale is written as `uint16` -
+and a tag per width would make those reads stale. What the tags buy is the loop whose bound or
+operand is read through a pointer of one class beside a store through a pointer of another: with
+no tags the read repeats after every store and the loop never vectorizes; with them the reads
+leave the loop. `options strict_aliasing` is the program-wide switch and is on by default;
+it folds into `jit_env_salt`, so the two settings never share a cached DLL.
+
+A function is left untagged when its body holds a punning `reinterpret` - one whose result is a
+pointer to anything but `void` or a byte, or a reference of another type (`is_punning_reinterpret`,
+`daslib/llvm_jit_plan.das`) - because such a function holds two typed views of one object, which is
+the one shape the tags miscompile; an `invoke` whose result is a pointer counts the same, since
+its callee is unknown. The set is computed once per compile over the whole jit set
+(`compute_strict_aliasing_exclusions`: one AST walk per function, then a fixpoint over the call
+graph), so it is the same in every partition of a split build and a cross-partition declaration
+carries the same verdict as its definition. A block literal takes its enclosing function's
+verdict, since it inlines into it; a function that calls an untagged function returning a
+pointer, or writing one back through a writable argument, is untagged too, since inlining would
+otherwise mix its tagged accesses with the punned view it was handed; so is a callee or lambda an untagged function hands a pointer to, every
+function that touches a pointer-carrying global an untagged function touches, since the view
+reaches them through memory rather than a call, and - once an untagged function hands a pointer to
+a function value - every lambda and address-taken function taking one, since the value's target
+is unknown. A view stored into a heap object's field and
+loaded by a function that shares no global or call with the writer is the one escape the
+analysis does not follow; `[hint(no_strict_aliasing)]` on the reader is the answer there.
+`[hint(strict_aliasing)]` keeps a function tagged whatever its body does, `[hint(no_strict_aliasing)]`
+takes it out; both fold into the per-function hint fold. A `void?` or byte view is not punning: its
+accesses are untagged by the class rule.
+
+What `apply_impl_param_attrs` (`daslib/llvm_jit.das`) stamps on parameters is what the source
+states: `readonly` on a const indirect parameter the body never writes through and whose type can
+be copied - a container, or a type holding one, is lock-written by `for` even when const, and a
+`readonly` the lock contradicts turns into stale reads the moment a `noalias` joins it; `noalias`
+and `nocapture` on the context, the capture frame and the result slot, which the runtime owns; and
+the user's promise - `[hint(noalias = p)]` for one parameter, `[hint(unsafe_alias)]` for all of
+them - as LLVM's `noalias`. No parameter is `noalias` without that promise: daslang stores the
+address of a parameter's interior in memory and reads it back (a generator's frame keeps
+`addr(self.i)`), and a pointer loaded from memory is not "based on" the parameter to LLVM, so a
+blanket `noalias` miscompiles the language's own lowering. A `noalias`, `nocapture` or `align16`
+hint naming no parameter is a compile error (`process_function_hints`), since a hint that names
+nothing would otherwise do nothing.

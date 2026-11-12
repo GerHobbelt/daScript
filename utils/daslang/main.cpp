@@ -1,4 +1,3 @@
-#include "daScript/ast/aot_templates.h"
 #include "daScript/ast/ast.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/daScript.h"
@@ -8,11 +7,11 @@
 #include "daScript/simulate/fs_file_info.h"
 #include "daScript/simulate/aot_builtin.h"
 #include "daScript/simulate/aot_builtin_fio.h"
-#include "daScript/ast/ast_aot_cpp.h"
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/misc/crash_handler.h"
 #include "daScript/misc/dep_recorder.h"
 #include "daScript/misc/job_que.h"
+#include "daScript/simulate/aot_builtin_jobque.h"
 #include "daScript/misc/performance_time.h"
 #ifndef DAS_MAIN_LIBRARY
 #include "asan_options.h"
@@ -88,6 +87,20 @@ enum class JitMode {
     Executable,
     Library,
 };
+
+static bool saveToFile ( const string_view & fname, const string_view & str ) {
+    FILE * f = fopen ( fname.data(), "wb" );
+    if ( !f ) {
+        tout << "can't open " << fname.data() << "\n";
+        return false;
+    }
+    if ( !quiet )  {
+        tout << "saving to " << fname.data() << "\n";
+    }
+    fwrite ( str.data(), str.length(), 1, f );
+    fclose ( f );
+    return true;
+}
 
 static bool gc_thread_root_is_settled ( TextWriter & tout, const char * what, const char * when ) {
     auto & root = gc_root::gc_get_thread_root();
@@ -205,7 +218,7 @@ bool aot_compile ( vector<pair<string, string>> &aot_files, bool dryRun, bool cr
             tout << "aot returned empty result for " << in << "\n";
             compiled = false;
         } else {
-            bool is_ok = saveToFile(tout, out, resultStr, quiet);
+            bool is_ok = saveToFile(out, resultStr);
             if (!is_ok && !quiet) {
                 tout << "Failed to compile `" << out << "` in aot.\n";
             }
@@ -329,11 +342,6 @@ int das_aot_main ( int argc, char * argv[] ) {
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
-namespace das {
-    // link-time resolved: src/builtin/module_builtin_jobque.cpp — bounded drain +
-    // teardown of the global job que; false = jobs did not drain, LEAK the context
-    bool shutdown_job_que_bounded ( int timeoutMs );
-}
 
 // Browser 3-call lifecycle: a wasm page cannot block in main()'s while(true) — it
 // must yield to the browser each frame. So a program that exposes `update` is run
@@ -689,6 +697,7 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
                     if ( auto ex = pctx->getException() ) {
                         tout << "EXCEPTION: " << ex << " at " << pctx->exceptionAt.describe() << "\n";
                         exitCode = 1;
+                        das::jobque_teardown_or_exit_after_panic(3000);   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-panic-teardown
                     } else if ( fnTest->debugInfo && fnTest->debugInfo->result ) {
                         auto resType = fnTest->debugInfo->result->type;
                         if ( resType == Type::tInt ) {

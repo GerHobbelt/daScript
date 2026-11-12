@@ -1,8 +1,8 @@
 #include "daScript/misc/platform.h"
 #include "daScript/ast/ast.h"
-#include "daScript/ast/ast_generate.h"
-#include "daScript/ast/ast_generate_typed.h"
-#include "daScript/ast/ast_infer_type.h"
+#include "ast_generate.h"
+#include "ast_generate_typed.h"
+#include "ast_infer_type.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -328,6 +328,7 @@ namespace das {
                 } else if (auto propGet = promoteToProperty(efield, nullptr)) { // we need both get and set
                     auto opRight = new ExprOp2(expr->at, opName, propGet, expr->right);
                     opRight->type = new TypeDecl(*expr->right->type);
+                    efield->value = efield->value->clone();
                     if (auto cloneSet = promoteToProperty(efield, opRight)) {
                         removeR2v(cloneSet);
                         return cloneSet;
@@ -667,6 +668,8 @@ namespace das {
                 }
             }
         }
+        if (expr->left->type && seedAutoLiteralFromTarget(expr->right, expr->left->type) == SeedLiteral::seeded)
+            return Visitor::visit(expr);
         if (!expr->left->type || !expr->right->type)
             return Visitor::visit(expr);
         if (!expr->no_promotion && !expr->right->type->isAutoOrAlias()) {
@@ -833,6 +836,8 @@ namespace das {
             reportAstChanged();
             return nExpr;
         }
+        if (expr->left->type && seedAutoLiteralFromTarget(expr->right, expr->left->type) == SeedLiteral::seeded)
+            return Visitor::visit(expr);
         if (!expr->left->type || !expr->right->type)
             return Visitor::visit(expr);
         // try promoting RHS int literal to LHS type
@@ -1127,8 +1132,13 @@ namespace das {
     }
     void InferTypes::preVisit(ExprTryCatch *expr) {
         Visitor::preVisit(expr);
+        tryDepth++;
         if (func)
             func->hasTryRecover = true;
+    }
+    ExpressionPtr InferTypes::visit(ExprTryCatch *expr) {
+        tryDepth--;
+        return Visitor::visit(expr);
     }
 
 }

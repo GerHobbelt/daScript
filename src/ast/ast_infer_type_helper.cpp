@@ -1,7 +1,7 @@
 #include "daScript/misc/platform.h"
 #include "daScript/ast/ast.h"
-#include "daScript/ast/ast_generate.h"
-#include "daScript/ast/ast_infer_type.h"
+#include "ast_generate.h"
+#include "ast_infer_type.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -691,11 +691,12 @@ namespace das {
                     pSt = eWT->firstType->structType;
                 }
                 if (pSt) {
+                    auto withValue = eW->with->clone();
                     if (eWT->isPointer()) {
-                        if (auto opE = tryPropertyThroughDeref(probe, expr->at, eW->with, right))
+                        if (auto opE = tryPropertyThroughDeref(probe, expr->at, withValue, right))
                             return opE;
                     } else {
-                        if (auto opE = tryProperty(probe, expr->at, eW->with, right))
+                        if (auto opE = tryProperty(probe, expr->at, withValue, right))
                             return opE;
                     }
                 }

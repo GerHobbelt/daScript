@@ -1,16 +1,16 @@
 #include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
-#include "daScript/ast/ast_match.h"
+#include "ast_match.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
-#include "daScript/simulate/simulate_fusion.h"
+#include "../simulate/simulate_fusion.h"
 
 #include "daScript/simulate/runtime_array.h"
 #include "daScript/simulate/runtime_table_nodes.h"
 #include "daScript/simulate/runtime_range.h"
-#include "daScript/simulate/runtime_string_delete.h"
+#include "../simulate/runtime_string_delete.h"
 #include "daScript/simulate/hash.h"
 #include "daScript/simulate/das_qsort_r.h"
 
@@ -155,6 +155,10 @@ namespace das
 
         SimulateVisitor ( Context & ctx ) : context(ctx) {}
 
+        struct LabelScope { const Expression * root; const uint8_t * known = nullptr; uint32_t total = 0; };
+        vector<LabelScope> labelScopes;
+        void sv_collectKnownLabels();
+
         virtual bool canVisitLabel ( const ExprLabel * ) override { return false; }
         virtual bool canVisitReader ( const ExprReader * ) override { return false; }
 
@@ -178,6 +182,7 @@ namespace das
 
         // Simulate an expression subtree via the visitor walk
         SimNode * simulateExpression ( const Expression * expr ) {
+            if ( labelScopes.empty() ) labelScopes.push_back({ expr });
             expr->visit(*this);
             return getE(expr);
         }
@@ -321,6 +326,7 @@ namespace das
 
         void visit(const ExprBlock * expr) override;
         void visit(const ExprLet * expr) override;
+        void preVisit(const ExprMakeBlock * expr) override;
         void visit(const ExprMakeBlock * expr) override;
         void visit(const ExprMakeVariant * expr) override;
         void visit(const ExprMakeStruct * expr) override;
@@ -625,6 +631,9 @@ namespace das
 
     SimNode * Function::makeSimNode ( Context & context, const vector<ExpressionPtr> & ) {
         if ( copyOnReturn || moveOnReturn ) {
+            if ( context.maxFramedCallDepth ) {
+                return context.code->makeNodeUnrollAny<SimNode_CallAndCopyOrMoveChecked>(int(arguments.size()), at);
+            }
             return context.code->makeNodeUnrollAny<SimNode_CallAndCopyOrMove>(int(arguments.size()), at);
         } else if ( fastCall ) {
             // include/daScript/simulate/ARCHITECTURE.md#fastcall-depth-guard
@@ -633,6 +642,9 @@ namespace das
             }
             return context.code->makeNodeUnrollAny<SimNode_FastCall>(int(arguments.size()), at);
         } else {
+            if ( context.maxFramedCallDepth ) {
+                return context.code->makeNodeUnrollAny<SimNode_CallChecked>(int(arguments.size()), at);
+            }
             return context.code->makeNodeUnrollAny<SimNode_Call>(int(arguments.size()), at);
         }
     }
@@ -1181,11 +1193,35 @@ namespace das
 
     // goto
 
+    struct FunctionLabelCollector : ConstVisitor {
+        vector<int32_t> labels;
+        virtual bool canVisitMakeBlockBody ( const ExprMakeBlock * ) override { return false; }
+        virtual void visit ( const ExprLabel * expr ) override {
+            labels.push_back(expr->label);
+        }
+    };
+
+    void SimulateVisitor::sv_collectKnownLabels() {
+        auto & scope = labelScopes.back();
+        if ( scope.known ) return;
+        FunctionLabelCollector collector;
+        scope.root->visit(collector);
+        int32_t maxLabel = -1;
+        for ( auto label : collector.labels ) maxLabel = das::max(maxLabel, label);
+        scope.total = das::max(uint32_t(maxLabel + 1), 1u);
+        auto known = (uint8_t *) context.code->allocate(scope.total);
+        memset(known, 0, scope.total);
+        for ( auto label : collector.labels ) if ( label>=0 ) known[label] = 1;
+        scope.known = known;
+    }
+
     void SimulateVisitor::visit(const ExprGoto * expr) {
         const auto &at = expr->at;
         SimNode * result = nullptr;
         if ( expr->subexpr ) {
-            result = context.code->makeNode<SimNode_Goto>(at, getE(expr->subexpr));
+            sv_collectKnownLabels();
+            const auto & scope = labelScopes.back();
+            result = context.code->makeNode<SimNode_Goto>(at, getE(expr->subexpr), scope.known, scope.total);
         } else {
             result = context.code->makeNode<SimNode_GotoLabel>(at, expr->label);
         }
@@ -1368,7 +1404,12 @@ namespace das
         setE(expr, nullptr);
     }
 
+    void SimulateVisitor::preVisit(const ExprMakeBlock * expr) {
+        labelScopes.push_back({ expr->block });
+    }
+
     void SimulateVisitor::visit(const ExprMakeBlock * expr) {
+        labelScopes.pop_back();
         const auto &at = expr->at;
         gc_guard gc_scope;
         auto blk = static_cast<ExprBlock*>(expr->block);
@@ -1661,8 +1702,22 @@ namespace das
         return sv_trySimulate(expr->subexpr, extraOffset, r2vType);
     }
 
+    static bool readsThroughAnotherSlot ( const ExprCast * expr ) {
+        const auto & fromType = expr->subexpr->type;
+        const auto & toType = expr->type;
+        if ( !expr->reinterpret || fromType->isRef() || toType->isRef() ) return false;
+        if ( fromType->getR2VType() == toType->getR2VType() ) return false;
+        if ( !expr->subexpr->rtti_isCallFunc() ) return false;
+        auto call = static_cast<const ExprCallFunc *>(expr->subexpr);
+        return call->func && call->func->builtIn;
+    }
+
     void SimulateVisitor::visit(const ExprCast * expr) {
-        setE(expr, getE(expr->subexpr));
+        auto se = getE(expr->subexpr);
+        if ( readsThroughAnotherSlot(expr) ) {
+            se = context.code->makeNode<SimNode_ReinterpretSlot>(expr->at, se);
+        }
+        setE(expr, se);
     }
 
     void SimulateVisitor::visit(const ExprAscend * expr) {
@@ -2184,17 +2239,29 @@ namespace das
             SimNode_Block * block;
             if ( expr->isClosure ) {
                 bool needResult = expr->type!=nullptr && expr->type->baseType!=Type::tVoid;
-                // the invokeEx code0 fast path evals list[0] bare, skipping the ClosureBlock
-                // epilogue that clears stopForReturn — a block containing a return must take
-                // the full path or the flag leaks into the invoking enumeration and its caller
-                bool C0 = !needResult && simlist.size()==1 && expr->finalList.size()==0 && !expr->hasReturn;
+                if ( expr->maxLabelIndex!=-1 ) {
 #if DAS_DEBUGGER
-                if ( context.debugger ) {
-                    block = context.code->makeNode<SimNodeDebug_ClosureBlock>(at, needResult, C0, expr->annotationData);
-                } else
+                    if ( context.debugger ) {
+                        block = context.code->makeNode<SimNodeDebug_ClosureBlockWithLabels>(at, needResult, expr->annotationData);
+                    } else
 #endif
-                {
-                    block = context.code->makeNode<SimNode_ClosureBlock>(at, needResult, C0, expr->annotationData);
+                    {
+                        block = context.code->makeNode<SimNode_ClosureBlockWithLabels>(at, needResult, expr->annotationData);
+                    }
+                    sv_simulateLabels(expr, block, ofsmap);
+                } else {
+                    // the invokeEx code0 fast path evals list[0] bare, skipping the ClosureBlock
+                    // epilogue that clears stopForReturn — a block containing a return must take
+                    // the full path or the flag leaks into the invoking enumeration and its caller
+                    bool C0 = !needResult && simlist.size()==1 && expr->finalList.size()==0 && !expr->hasReturn;
+#if DAS_DEBUGGER
+                    if ( context.debugger ) {
+                        block = context.code->makeNode<SimNodeDebug_ClosureBlock>(at, needResult, C0, expr->annotationData);
+                    } else
+#endif
+                    {
+                        block = context.code->makeNode<SimNode_ClosureBlock>(at, needResult, C0, expr->annotationData);
+                    }
                 }
             } else {
                 if ( expr->maxLabelIndex!=-1 ) {
@@ -3631,6 +3698,7 @@ namespace das
         context.verySafeContext = options.getBoolOption("very_safe_context",policies.very_safe_context);
         context.maxUnreservedSize = options.getUInt64Option("max_unreserved_size", policies.max_unreserved_size);
         context.maxFastCallDepth = uint32_t(options.getIntOption("max_fast_call_depth", int32_t(policies.max_fast_call_depth)));
+        context.maxFramedCallDepth = uint32_t(options.getIntOption("max_framed_call_depth", int32_t(policies.max_framed_call_depth)));
         astTypeInfo.clear();    // this is to be filled via typeinfo(ast_typedecl and such)
         auto disableInit = options.getBoolOption("no_init", policies.no_init);
         context.thisProgram = this;
@@ -4122,13 +4190,17 @@ namespace das
             }
         }
         vector<pair<int,uint64_t>> misses;
+        vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;
         for ( int fni=0, fnis=context.totalFunctions; fni!=fnis; ++fni ) {
             if ( !fnn[fni]->noAot && !(isLlvmAot && fnn[fni]->requestNoJit) ) {
                 SimFunction & fn = context.functions[fni];
                 uint64_t semHash = getFunctionAotHash(fnn[fni]);
                 auto it = aotLib.find(semHash);
-                if ( it != aotLib.end() ) {
+                if ( it != aotLib.end() && it->second.declineReason ) {
+                    if ( logIt ) logs << "DECLINED " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << ": " << it->second.declineReason << "\n";
+                    declined.emplace_back(fni, it->second.declineReason);
+                } else if ( it != aotLib.end() ) {
                     fn.code = (it->second)(context);
                     if ( fn.code->rtti_node_isJit() ) {
                         fn.jit = true;
@@ -4162,6 +4234,12 @@ namespace das
             }
             tp << "// " << getAotHashComment(fnn[fni]) << "\n";
             printSimFunction(tp, &context, indexToFunction[fni], fn.code, true);
+            linkError(string(fn.mangledName), tp.str() );
+        }
+        for ( auto & [fni, reason] : declined ) {
+            SimFunction & fn = context.functions[fni];
+            TextWriter tp;
+            tp << "LLVM AOT declined this function (it interprets unless fail_on_no_aot is set): " << reason << "\n";
             linkError(string(fn.mangledName), tp.str() );
         }
     }

@@ -8097,8 +8097,8 @@ def private psos_ready(psos) : bool {
     return true
 }
 
-//! Whether [[pf_enc_hmm]] can serve: the half twins compile only under a tensor crown, so a
-//! box without one (every pre-M5 Apple GPU) answers false and callers keep their f32 route.
+//! Whether [[pf_enc_hmm]] can serve: the half twins compile only where the Metal toolchain
+//! carries the tensor ops (the load's compile probe), so a box without them answers false and callers keep their f32 route.
 def pf_hmm_ready() : bool => psos_ready(fixed_array(g_pf_pso_hmm_th, g_pf_pso_half_rows))
 
 //! Whether [[pf_enc_bf16_mm]] would take a converted half-X panel (its tensor half-X stamp
@@ -8152,7 +8152,7 @@ def pf_q3a_front_ready() : bool => psos_ready(fixed_array(g_pf_pso_q3a_shuffle))
 //! The qwen3a mel kernels compiled — its mel driver's extra device gate.
 def pf_q3a_mel_ready() : bool => psos_ready(fixed_array(g_pf_pso_q3a_pow, g_pf_pso_q3a_logmel_t))
 
-def private pf_devw_flip : MetalBuffer ? {
+def private pf_devw_flip : MetalBuffer? {
     var bwh = g_pf_bwh_flip ? g_pf_bwh2 : g_pf_bwh
     g_pf_bwh_flip = !g_pf_bwh_flip
     return bwh

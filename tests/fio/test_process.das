@@ -2,7 +2,6 @@ options gen2
 options no_aot
 
 require dastest/testing_boost public
-require math
 require daslib/fio
 require daslib/strings_boost
 
@@ -32,12 +31,6 @@ def make_temp_root(t : T?; prefix : string) : string {
     return tmp as value
 }
 
-//! a deadline on a child's startup or exit, never a claim about speed: a Debug host compiles
-//! what the child requires several times slower, so the deadline stretches threefold there,
-//! never past five minutes
-def guard(seconds : float) : float =>
-    shared_module_extension() == "_debug.shared_module" ? min(seconds * 3.0, 300.0) : seconds
-
 //! the child compiles its fixture before it signals ready, which a sanitizer build on a loaded
 //! runner stretches far past a quick startup
 let private READY_SECONDS = 60.0
@@ -47,7 +40,7 @@ def wait_for_ready(t : T?; var p : process; ready : string) {
     let started = ref_time_ticks()
     while (!fexist(ready)) {
         unsafe(process_drain(p) $(_line) {})
-        if (float(get_time_usec(started)) > guard(READY_SECONDS) * 1000000.0) {
+        if (float(get_time_usec(started)) > child_deadline(READY_SECONDS) * 1000000.0) {
             t |> failure("child never signaled ready")
             return
         }
@@ -58,7 +51,7 @@ def wait_for_ready(t : T?; var p : process; ready : string) {
 // src/builtin/ARCHITECTURE.md#child-cannot-start: a binary that cannot start is an exited child
 // on every platform, never a throw - POSIX gives that through the child's own _exit(127), Windows
 // builds the same handle at CreateProcess
-[test]
+[test(description = "Spawning an unrunnable binary yields an exited child with code 127, no output and no throw")]
 def test_process_cannot_start(t : T?) {
     t |> run("an unrunnable binary hands back an exited child: exit 127, no output, no throw") @(t : T?) {
         let noenv : array<string>
@@ -68,7 +61,8 @@ def test_process_cannot_start(t : T?) {
         var lines = 0
         unsafe(process_drain(p) $(_line) { lines++ })
         t |> equal(lines, 0, "a child that never ran printed nothing")
-        t |> equal(unsafe(process_wait(p, guard(5.0))), 127, "wait reads the exec failure as exit 127")
+        t |> equal(unsafe(process_wait(p, child_deadline(5.0))), 127,
+                   "wait reads the exec failure as exit 127")
         t |> equal(unsafe(process_poll(p)), 127, "and poll re-reads it from the reaped child")
         if (get_running_platform_name() == "windows") {
             t |> equal(unsafe(process_pid(p)), 0, "no process ever existed on Windows, so the pid is 0")
@@ -79,7 +73,7 @@ def test_process_cannot_start(t : T?) {
     }
 }
 
-[test]
+[test(description = "A spawned process streams its lines, reports running, returns its exit code and honors env and cwd")]
 def test_process_lifecycle(t : T?) {
     t |> run("spawn, drain lines, poll running, wait exit code, apply env + cwd") @(t : T?) {
         let tmp = create_temp_directory_result("das process test ")
@@ -101,7 +95,7 @@ def test_process_lifecycle(t : T?) {
             unsafe(process_drain(p) $(line) {
                 lines |> push(clone_string(line))
             })
-            if (float(get_time_usec(started)) > guard(READY_SECONDS) * 1000000.0) {
+            if (float(get_time_usec(started)) > child_deadline(READY_SECONDS) * 1000000.0) {
                 t |> failure("child never signaled ready")
                 break
             }
@@ -119,7 +113,8 @@ def test_process_lifecycle(t : T?) {
         t |> success(pid > 0, "pid is positive: {pid}")
         t |> success(unsafe(process_alive(pid)), "process_alive is true while running")
         t |> success(fwrite(release, "go"), "wrote the release event")
-        t |> equal(unsafe(process_wait(p, guard(5.0))), 7, "child exited with its own code")
+        t |> equal(unsafe(process_wait(p, child_deadline(5.0))), 7,
+                   "child exited with its own code")
         t |> success(!unsafe(process_alive(pid)), "process_alive is false after exit")
         unsafe(close_process(p))
         let cleanup = rmdir_rec_result(root_dir)
@@ -127,7 +122,7 @@ def test_process_lifecycle(t : T?) {
     }
 }
 
-[test]
+[test(description = "Closing a process handle, explicitly or by leaving with_process, kills a child still running")]
 def test_close_kills_a_running_child(t : T?) {
     t |> run("closing the handle - explicitly, or leaving a with_process block - kills a child still running") @(t : T?) {
         let root_dir = make_temp_root(t, "das process close ")
@@ -162,7 +157,7 @@ def test_close_kills_a_running_child(t : T?) {
     }
 }
 
-[test]
+[test(description = "terminate stops a child parked on a release that never comes")]
 def test_process_terminate(t : T?) {
     t |> run("terminate stops a child parked on a release that never comes") @(t : T?) {
         let tmp = create_temp_directory_result("das process kill ")
@@ -181,7 +176,7 @@ def test_process_terminate(t : T?) {
         let pid = unsafe(process_pid(p))
         t |> equal(unsafe(process_wait(p, 0.2)), process_running, "wait answers process_running when the timeout passes first")
         unsafe(process_terminate(p))
-        let rc = unsafe(process_wait(p, guard(5.0)))
+        let rc = unsafe(process_wait(p, child_deadline(5.0)))
         t |> success(rc != process_running, "child stopped after terminate (rc={rc})")
         t |> success(!unsafe(process_alive(pid)), "process_alive is false after terminate")
         unsafe(close_process(p))
@@ -190,7 +185,7 @@ def test_process_terminate(t : T?) {
     }
 }
 
-[test]
+[test(description = "run_and_capture applies cwd and env, kills a child at the timeout, keeps a partial last line and honors a zero timeout", timeout = 1200)]
 def test_run_and_capture_with_cwd_and_env(t : T?) {
     let fixture = path_join(get_das_root(), "tests/fio/_fixture_process_child.das")
     t |> run("the child runs in cwd with the env overrides, and its code and every line come back") @(t : T?) {
@@ -199,7 +194,9 @@ def test_run_and_capture_with_cwd_and_env(t : T?) {
         let release = path_join(root_dir, "release")
         t |> success(fwrite(release, "go"), "released before the start, so the child runs straight through")
         var output : string
-        let rc = run_and_capture(child_argv(fixture, path_join(root_dir, "ready"), release), root_dir, ["DAS_PROC_TEST=marker42"], output, guard(30.0))
+        let argv <- child_argv(fixture, path_join(root_dir, "ready"), release)
+        let rc = run_and_capture(argv, root_dir, ["DAS_PROC_TEST=marker42"], output,
+                                 child_deadline(30.0))
         t |> equal(rc, 7, output)
         t |> equal(output, "env=marker42\ncwd={base_name(root_dir)}\nhello one\nhello two\n")
         rmdir_rec(root_dir)
@@ -225,7 +222,8 @@ def test_run_and_capture_with_cwd_and_env(t : T?) {
         let noenv : array<string>
         var output : string
         let partial = path_join(get_das_root(), "tests/fio/_fixture_partial_line_child.das")
-        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), partial], "", noenv, output, guard(5.0))
+        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), partial], "", noenv,
+                                 output, child_deadline(5.0))
         t |> equal(rc, popen_timed_out, output)
         t |> success(output |> contains("partial"), "got: {output}")
     }
@@ -244,31 +242,34 @@ def test_run_and_capture_with_cwd_and_env(t : T?) {
         let noenv : array<string>
         var output : string
         let big = path_join(get_das_root(), "tests/fio/_fixture_big_output_child.das")
-        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), big, "--", "5000"], "", noenv, output, guard(60.0))
+        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), big, "--", "5000"], "",
+                                 noenv, output, child_deadline(60.0))
         t |> equal(rc, 0, "rc={rc}")
         t |> equal(length(output), 500000)
     }
 }
 
-[test]
+[test(description = "exit_now ends a child with the code it was given and the line printed before it still arrives")]
 def test_exit_now_carries_its_code(t : T?) {
     t |> run("exit_now ends a child with the code it was given, and the line printed before it arrives") @(t : T?) {
         let fixture = path_join(get_das_root(), "tests/fio/_fixture_exit_now_child.das")
         var output : string
-        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), fixture], output, guard(15.0))
+        let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), fixture], output,
+                                 child_deadline(15.0))
         t |> equal(rc, 7, "the child's exit code, got:\n{output}")
         t |> success(output |> contains("before exit_now"), "the flushed line reached the parent, got:\n{output}")
         t |> success(!(output |> contains("[daslang atexit]")), "the runtime's atexit audit must stay quiet on a deliberate exit, got:\n{output}")
     }
 }
 
-[test]
+[test(description = "exit ends a child with the code it was given")]
 def test_exit_carries_its_code(t : T?) {
     let fixture = path_join(get_das_root(), "tests/fio/_fixture_exit_child.das")
     for (code in [42, 0]) {
         t |> run("exit({code}) ends a child with {code}") @(t : T?) {
             var output : string
-            let rc = run_and_capture([das_exe(), "-dasroot", get_das_root(), fixture, "--", "{code}"], output, guard(15.0))
+            let argv <- [das_exe(), "-dasroot", get_das_root(), fixture, "--", "{code}"]
+            let rc = run_and_capture(argv, output, child_deadline(15.0))
             t |> equal(rc, code, "the child's exit code, got:\n{output}")
             t |> success(!(output |> contains("[daslang atexit]")), "the runtime's atexit audit must stay quiet on a deliberate exit, got:\n{output}")
         }

@@ -90,7 +90,7 @@ one carries no JIT or interpreter either. Read
   Parakeet-TDT 0.6b v2/v3, GigaAM v3 (Russian; CTC and RNN-T heads), Qwen3-ASR 0.6B/1.7B,
   Canary-Qwen 2.5B.
 - **Text-to-speech**: Kokoro 82M, KittenTTS mini/nano, Pocket TTS (Kyutai) — the engine's own
-  text front end (normalization, POS tagging, G2P: `ARCHITECTURE_TTS.md`), generation on the
+  text front end (normalization, POS tagging, G2P: `ARCHITECTURE_TTS_FRONT_END.md`), generation on the
   CPU, Metal and Vulkan.
 - **Translation**: the Bergamot students (Firefox Translations' Marian int8 `.bin` + SentencePiece
   vocabulary) on the CPU, Metal and Vulkan, and translation LLMs (MiLMMT-46, or any instruct
@@ -128,7 +128,8 @@ modules/dasLLAMA/
   ARCHITECTURE_GPU_VULKAN.md  # companion: the Vulkan resident driver - window chain, GEMV grid codebooks
   ARCHITECTURE_GPU_VULKAN_GEMM.md # companion: the Vulkan GEMM tile pick, class pipelines, expert chain
   ARCHITECTURE_GPU_VULKAN_RESIDENCY.md # companion: the Vulkan residency plan and the GPU-slot marks swap
-  ARCHITECTURE_MEDIA.md       # companion: the encoder-tower, audio, ASR and vision charters
+  ARCHITECTURE_MEDIA.md       # companion: the encoder-tower, audio and ASR charters
+  ARCHITECTURE_MEDIA_VISION.md # companion: the vision charters
   ARCHITECTURE_IMAGE.md       # companion: the prepared-image (.dlim) rail
   ARCHITECTURE_RUNTIME.md     # companion: kernel shape, caches, knobs, coverage, the GPU ramp
   ARCHITECTURE_RUNTIME_JOBQUE.md # companion: the hybrid worker pool, the MoE region split, the job queue, single-thread mode

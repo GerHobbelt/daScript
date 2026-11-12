@@ -17,10 +17,11 @@ The loader rule of `tests/REVIEW.md` keeps a test whose subject is not the `.dli
 fire it and are ruled acceptable, each with its reason.
 
 - **The TTS facade smoke cells** - `facade_smoke` in `tests/_tts_parity.das`, called from `tests/test_tts_kitten.das` and
-  `tests/test_tts_kokoro.das`. They load through the facade's `load_tts_model`, which bakes the StyleTTS2 `.dlim` beside
-  the model when `DASLLAMA_IMAGE` is unset, so each mints an image per carrier. The reason: the facade's own load path is
-  the cells' subject, and they run under the suite child's identity - on the tuned arm the box's own, with no policy
-  override - so the image they mint is the one the image suite's `kitten` arm and the serving rig read.
+  `tests/test_tts_kokoro.das`, and `test_kokoro_ru_facade` in `tests/test_tts_kokoro.das`. They load through the facade's
+  `load_tts_model`, which bakes the StyleTTS2 `.dlim` beside the model when `DASLLAMA_IMAGE` is unset, so each mints an
+  image per carrier. The reason: the facade's own load path is the cells' subject - for the Russian cell the packs it
+  picks by the voices' declared languages - and they run under the suite child's identity - on the tuned arm the box's
+  own, with no policy override - so the image they mint is the one the image suite's `kitten` arm and the serving rig read.
 - **The Metal MTP rails** - the fixtures of `tests/test_metal_mtp_parity.das` that load their served twin through
   `load_model_cached`, and every served arm of `tests/test_mtp_gemma_drafter.das` on the Metal home, each loading its
   target through `gdraft_target` (the Q4_K_M target and, for `mtp-gdraft-iq3`, the UD-IQ3_XXS one) - mint the target's
@@ -33,3 +34,9 @@ fire it and are ruled acceptable, each with its reason.
   the test's temp directory beside the student. The reason: the facade's load is the cells' subject - the kind it picks
   off the file and the lane `exact` asks - and it has no in-memory form; they pin no lane, and `--no-tune` runs them with
   `DASLLAMA_IMAGE=0`, so the image they mint is the box's own.
+- **The gemma4a facade cells** - `test_gemma4a_e4b_audio_facade` (the E4B pair) and `test_gemma4a_audio_oracle` (E2B) in
+  `tests/test_whisper.das` load through `load_asr_model(dec, mmproj)`, which bakes the decoder's `.dlim` (`load_model_cached`)
+  and the encoder's lane image (`load_gemma4a_encoder`) beside the files. The reason: the facade's pairing is the cells'
+  subject - the projector-type sniff routing the mmproj to gemma4a, the decoder width the embedder must project to, the lane
+  the facade picks - and it has no in-memory form; they pin no lane, and `--no-tune` runs them with `DASLLAMA_IMAGE=0`, so
+  the images they mint are the box's own.

@@ -43,7 +43,7 @@ kills the chain's JIT loads, AOT links, and spawned tools mid-suite).
 | 1.6 AST verify | preflight `ast-verify` gate (`make-pr --only ast-verify` reruns it alone) | **Zero** `AST verify` lines and no crash - the tree is clean tree-wide, so any report is a bug in what built the node. A compile error is not a failure (many tests assert one). Plain `--ast-verify` on ONE file names the pass that broke it (`skills/das_macros.md`) |
 | 1.7 Workarounds | `git diff origin/master..HEAD` - read every changed file | A smell (below) is a STOP-and-decide: surface fix-vs-workaround and **ask the user** |
 | 2 Tests | preflight tests gate (debug one file: MCP `run_test`) | Failures (assertions) and errors (compilation) both count. Fix yours and obvious pre-existing ones; **ask the user** about non-obvious - never call one pre-existing without checking the affected `tests/dasX/` against master's count. Changed `modules/X/daslib/`? Run that module's tests even if your build disables it (CI enables all of `ci/release_modules.txt`) |
-| 2.5 JIT smoke | make-pr `jit-smoke` | The smoke files run through `dastest -jit`; a verifier error or a failed run is red. Widen to `tests/soa/test_soa_basic.das` + `tests/language/typeAlias.das` for generic-instance or capture-frame changes. Windows `clang-cl` "program not executable" at the `.dll` link is linker discovery, not codegen - ignore it; end-to-end needs WSL (`skills/internal/wsl_ci_repro.md`) |
+| 2.5 JIT smoke | make-pr `jit-smoke` | The smoke files run through `dastest -jit`; a verifier error or a failed run is red. Widen to `tests/soa/test_soa_basic.das` + `tests/language/generics.das` for generic-instance or capture-frame changes. Windows `clang-cl` "program not executable" at the `.dll` link is linker discovery, not codegen - ignore it; end-to-end needs WSL (`skills/internal/wsl_ci_repro.md`) |
 | 2.7 Type system | sequence smoke (commands in `skills/internal/preflight.md`) + externals sweep (`skills/internal/abi_break_sweep.md`) | Only when the PR changes the type system, generic binding rules, AST node layout, or widely-instantiated daslib generics (`builtin.das`, `safe_addr.das`, ...); neither gate overlaps the test suite |
 | 3 AOT build | kill by path first (below), then `cmake --build build --config Release --target test_aot -j 64 -- /nodeReuse:false` with `timeout: 0` (2-25 min) | Doesn't build: register new test directories in `tests/aot/CMakeLists.txt` (`skills/internal/aot_testing.md`); `error[50101]` is a hash desync (`skills/internal/aot_hash_desync_debugging.md`) |
 | 3 AOT tests | `bin/Release/test_aot.exe -use-aot dastest/dastest.das -- --use-aot --color --failures-only --timeout 1800 --test tests` (the `-use-aot` / `--use-aot` doubling matches CI) | Same triage as step 2. PR CI builds only `test_aot_subset` - this run and the nightly cron are the only full-AOT checks |
@@ -113,7 +113,7 @@ The call is the user's: name the divergence, offer (1) fix at source vs (2) keep
 
 ## 3. Kill by path, never by image name
 
-`taskkill /IM daslang.exe` kills every daslang on the box, including the dasHerd watcher that owns other sessions' PTYs - they die with a silent exit 1 and no log.
+`taskkill /IM daslang.exe` kills every daslang on the box, including the servers other sessions depend on - they die with a silent exit 1 and no log.
 
 ```powershell
 # Only processes running from THIS tree
@@ -127,7 +127,7 @@ Run when any changed: `daslib/*.das` publics (added, removed, renamed, re-signed
 
 Substeps by what changed: handwritten RST only -> **4f, 4g** (das2rst regenerates daslib, not handwritten pages); `//!` comments / new daslib publics / C++ bindings -> **4a-4g**; both, or `das2rst.das` / `rst.das` itself -> **all**. The five CI doc gates: `skills/internal/preflight.md`.
 
-**4a** group the new publics (`group_by_regex` in `das2rst.das`) -> **4b** `bin/Release/daslang.exe -documentation doc/reflections/das2rst.das` -> **4c** fill every `// stub` under `doc/source/stdlib/handmade/` -> **4d** re-run 4b -> **4e** `grep -c Uncategorized doc/source/stdlib/generated/*.rst | grep -v ':0$'` must be empty -> **4f** delete `doc/sphinx-build`, then `sphinx-build -b html -d doc/sphinx-build doc/source site/doc` -> **4g** stage it all. Mechanics: `skills/internal/documentation_rst.md`. On top of them:
+**4a** group the new publics (`group_by_regex` in `das2rst.das`) -> **4b** `bin/Release/daslang.exe -documentation doc/reflections/das2rst.das` -> **4c** fill every `// stub` under `doc/source/stdlib/handmade/` -> **4d** re-run 4b -> **4e** `grep -c Uncategorized doc/source/stdlib/generated/*.rst | grep -v ':0$'` must be empty -> **4f** delete `doc/sphinx-build`, then `sphinx-build -j auto -b html -d doc/sphinx-build doc/source site/doc` -> **4g** stage it all. Mechanics: `skills/internal/documentation_rst.md`. On top of them:
 
 - das2rst **stops at the FIRST validation panic** - one CI round hides N-1 issues, so loop 4b locally until clean.
 - CI runs `sphinx-build -W`: **any** warning fails, including classes only handwritten RST produces - never skip 4f. Two non-obvious ones: a title's over/underline must be at least as long as the title in SOURCE characters (backticks and inline-code spans count); a page not in a `.. toctree::` warns "document not in any toctree".

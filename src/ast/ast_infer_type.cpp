@@ -1,10 +1,10 @@
 ﻿#include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
-#include "daScript/ast/ast_generate.h"
-#include "daScript/ast/ast_generate_typed.h"
-#include "daScript/ast/ast_infer_type.h"
-#include "daScript/ast/ast_pass_macros.h"
+#include "ast_generate.h"
+#include "ast_generate_typed.h"
+#include "ast_infer_type.h"
+#include "ast_pass_macros.h"
 #include "daScript/ast/ast_visitor.h"
 
 #define DAS_XSTR(s) #s
@@ -2041,13 +2041,14 @@ namespace das {
         }
         for (size_t i = 0, is = blockT->argTypes.size(); i != is; ++i) {
             auto &passType = expr->arguments[i + 1]->type;
+            auto &argType = blockT->argTypes[i];
+            seedAutoLiteralFromTarget(expr->arguments[i + 1], argType);
             if (!passType) {
                 error("invoke argument " + to_string(i + 1) + " type can't be inferred", "", "",
                       expr->at, CompilationError::not_resolved_yet_invoke_argument_type);
                 return Visitor::visit(expr);
             }
-            auto &argType = blockT->argTypes[i];
-            if (!isMatchingArgument(nullptr, argType, passType, false, false)) {
+            if (!isMatchingArgument(nullptr, argType, passType, false, true)) {
                 auto extras = verbose ? ("\n" + describeMismatchingArgument(to_string(i + 1), passType, argType, (int)i)) : "";
                 error("incompatible argument " + to_string(i + 1),
                       "\t" + describeType(passType) + " vs " + describeType(argType) + extras, "",
@@ -3773,6 +3774,8 @@ namespace das {
         }
         resetBlockFlow(block);
         if (block->isClosure) {
+            tryDepthAtClosure.push_back(tryDepth);
+            tryDepth = 0;
             if (block->returnType) {
                 blocks.push_back(block);
                 TypeDecl::clone(block->type, block->returnType);
@@ -3923,6 +3926,10 @@ namespace das {
         popVarStack();
         scopes.pop_back();
         inFinally.pop_back();
+        if (block->isClosure) {
+            tryDepth = tryDepthAtClosure.back();
+            tryDepthAtClosure.pop_back();
+        }
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
             if (block->list.size()) {
@@ -4720,11 +4727,18 @@ namespace das {
         }
     }
     ExpressionPtr InferTypes::visit(ExprReturn *expr) {
+        if (tryDepth > 0) {
+            error("return inside a try/recover arm; set a variable in the arm and return after the pair", "", "",
+                  expr->at, CompilationError::return_in_try_recover);
+        }
         if (blocks.size()) {
             ExprBlock *block = blocks.back();
             expr->block = block;
             block->hasReturn = true;
             if (expr->subexpr) {
+                if (seedAutoLiteralFromTarget(expr->subexpr, block->returnType) == SeedLiteral::seeded) {
+                    return Visitor::visit(expr);
+                }
                 if (!expr->subexpr->type) {
                     reportUnresolvedReturnValue(expr);
                     return Visitor::visit(expr);
@@ -4769,6 +4783,9 @@ namespace das {
             // infer
             func->hasReturn = true;
             if (expr->subexpr) {
+                if (seedAutoLiteralFromTarget(expr->subexpr, func->result) == SeedLiteral::seeded) {
+                    return Visitor::visit(expr);
+                }
                 if (!expr->subexpr->type) {
                     reportUnresolvedReturnValue(expr);
                     return Visitor::visit(expr);

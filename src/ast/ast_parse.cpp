@@ -3,13 +3,13 @@
 #include "daScript/ast/ast.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/misc/sysos.h"
-#include "daScript/ast/ast_infer_type.h"
+#include "ast_infer_type.h"
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/ast/ast_expressions.h"
-#include "daScript/ast/ast_gc_report.h"
-#include "daScript/ast/ast_escape_analysis.h"
+#include "ast_gc_report.h"
+#include "ast_escape_analysis.h"
 #include "daScript/ast/ast_cfg.h"
-#include "daScript/ast/ast_bound_check_elision.h"
+#include "ast_bound_check_elision.h"
 #include "daScript/misc/das_common.h"
 #include "daScript/simulate/simulate.h"
 #include "daScript/simulate/aot_builtin.h"
@@ -1842,7 +1842,12 @@ namespace das {
             profRecord.file = fileName;
             auto profT0 = ref_time_ticks();
 #endif
-            if ( program->thisModule )  {
+            if ( thisModule->registersAtCompile ) {
+                uint8_t unreadPayload = 0;
+                *serializer_write << unreadPayload;
+                serializer_write->writingReadyModules.insert(thisModule);
+                serializer_write->clearNodeIds();
+            } else if ( program->thisModule )  {
                 // the program owns its module (entry script) - write as is, never mutate it
                 serializer_write->serializeProgram(program, libGroup);
             } else {

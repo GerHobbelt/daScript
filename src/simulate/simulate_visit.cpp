@@ -4,7 +4,7 @@
 #include "daScript/simulate/runtime_range.h"
 #include "daScript/simulate/runtime_table_nodes.h"
 #include "daScript/simulate/runtime_array.h"
-#include "daScript/simulate/runtime_string_delete.h"
+#include "runtime_string_delete.h"
 #include "daScript/simulate/simulate_nodes.h"
 #include "daScript/simulate/simulate_visit_op.h"
 #include "misc/include_fmt.h"
@@ -137,6 +137,20 @@ namespace das {
     SimNode* SimNode_CallAndCopyOrMoveAny::visit(SimVisitor& vis) {
         V_BEGIN();
         V_OP(CallAndCopyOrMove);
+        V_CALL();
+        V_END();
+    }
+
+    SimNode * SimNode_CallCheckedAny::visit(SimVisitor& vis) {
+        V_BEGIN();
+        V_OP(CallChecked);
+        V_CALL();
+        V_END();
+    }
+
+    SimNode* SimNode_CallAndCopyOrMoveCheckedAny::visit(SimVisitor& vis) {
+        V_BEGIN();
+        V_OP(CallAndCopyOrMoveChecked);
         V_CALL();
         V_END();
     }
@@ -740,6 +754,14 @@ namespace das {
         V_END();
     }
 
+    SimNode * SimNode_Goto::copyNode ( Context & context, NodeAllocator * code ) {
+        SimNode_Goto * that = (SimNode_Goto *) SimNode::copyNode(context, code);
+        if ( knownLabels ) {
+            that->knownLabels = copyNodeArray(code, that->knownLabels, totalKnownLabels);
+        }
+        return that;
+    }
+
     SimNode * SimNode_Break::visit ( SimVisitor & vis ) {
         V_BEGIN();
         V_OP(Break);
@@ -756,6 +778,13 @@ namespace das {
         V_BEGIN();
         V_OP(Ptr2Ref);
         V_SUB_OPT(subexpr);
+        V_END();
+    }
+
+    SimNode * SimNode_ReinterpretSlot::visit ( SimVisitor & vis ) {
+        V_BEGIN();
+        V_OP(ReinterpretSlot);
+        V_SUB(subexpr);
         V_END();
     }
 
@@ -938,6 +967,17 @@ namespace das {
     SimNode * SimNode_ClosureBlock::visit ( SimVisitor & vis ) {
         V_BEGIN_CR();
         V_OP(Block);
+        V_BLOCK();
+        V_FINAL();
+        V_ARG(needResult);
+        V_ARG(annotationDataSid);
+        V_END();
+    }
+
+    SimNode * SimNode_ClosureBlockWithLabels::visit ( SimVisitor & vis ) {
+        V_BEGIN_CR();
+        V_OP(ClosureBlockWithLabels);
+        V_LABELS();
         V_BLOCK();
         V_FINAL();
         V_ARG(needResult);

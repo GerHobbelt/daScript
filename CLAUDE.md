@@ -99,8 +99,8 @@ Task-specific instructions are split into skill files under `skills/`. You MUST 
 | `skills/mcp_tools.md` | Full MCP tool table + live-API reference; writing or following an `[arch(at=...)]` citation |
 | `skills/das_formatting.md` | Creating or modifying any `.das` file |
 | `skills/comment_style_hygiene.md` | Writing or reviewing comments, names, or local code shape in ANY language |
-| `skills/writing_tests.md` | Writing or editing any dastest test |
-| `skills/internal/tests_in_repo.md` | Adding/moving tests **in this repo** - AOT registration, the `.das_test` gating filter, deep-engine model tests, the `tests/spirv` emitter suite's local `spirv-val` run |
+| `skills/writing_tests.md` | Writing or editing any dastest test - `[test(description = "...", timeout = N, standalone = "why")]`, the assertion API |
+| `skills/internal/tests_in_repo.md` | Adding/moving tests **in this repo** - WHERE a new `[test]` goes (its topic's file, else the folder's `uncategorized.das`; never a new file), the description every test carries, `tests/REVIEW.das` as the gate and `tests/README.md` as the generated index, AOT registration, the `.das_test` gating filter, deep-engine model tests, the `tests/spirv` emitter suite's local `spirv-val` run |
 | `skills/internal/writing_cpp_tests.md` | Writing or editing C++ tests under `tests-cpp/` |
 | `skills/internal/documentation_rst.md` | Editing RST in `doc/source/`, `//!` doc-comments in `daslib/*.das`, tutorial RST pages |
 | `skills/internal/tutorials.md` | Anything that looks like a tutorial - they live under `/tutorials/<area>/`, NEVER `modules/<X>/tutorial/` |
@@ -126,7 +126,6 @@ Task-specific instructions are split into skill files under `skills/`. You MUST 
 | `skills/internal/visitor_gen_bind.md` | Adding `Visitor` virtual methods / `canVisit*` gates / `gen_bind.das` regen |
 | `skills/daslang_live.md` | `daslang-live`, live-reload lifecycle, `[live_command]`, `[before_reload]`/`[after_reload]` |
 | `skills/internal/daslang_lsp.md` | Working on `utils/lsp/` (the LSP server) - locked architecture, coordinate conventions, protocol tests |
-| `utils/internal/das-herd/dasherder.md` | Running INSIDE a dasHerd-managed agent session (`DASHERD_SESSION_ID` set) - mailbox, participating repositories, Review Bundles, `dasherd.ps1` |
 | `skills/imgui_ui_debugging.md` | **CRITICAL UI SKILL** - ANY dasImgui UI/interaction bug: reproduce -> observe in `imgui_snapshot` -> fix -> prove via snapshot + test. Never claim a UI fix from logic or a screenshot alone |
 | `skills/imgui_application.md` | Building any dasImgui application - harness lifecycle, the headless arm, heap/GC ownership, touch/phone layout |
 | `skills/imgui_migration.md` | Migrating v1 `imgui_boost` code to the v2 boost layer (`imgui_lint` IMGUI002 points here) |

@@ -12,6 +12,7 @@
 
 #include "daScript/simulate/aot.h"
 #include "daScript/simulate/aot_builtin_jit.h"
+#include "daScript/simulate/aot_builtin_jobque.h"
 #include "daScript/simulate/aot_builtin.h"
 #include "daScript/simulate/aot_builtin_rtti.h"
 #include "daScript/simulate/aot_library.h"
@@ -22,7 +23,7 @@
 #include "daScript/simulate/simulate.h"
 #include "daScript/simulate/simulate_visit_op.h"
 
-#include "daScript/misc/fpe.h"
+#include "../misc/fpe.h"
 #include "misc/include_fmt.h"
 #include "jit_runtime.h"
 
@@ -71,8 +72,8 @@ namespace das {
         return builtin_getFunctionByMnh(mnh, ctx).PTR;
     }
 
-    static vector<pair<uint64_t,void*>> & llvmAotEntries() {
-        static vector<pair<uint64_t,void*>> entries;
+    static vector<pair<uint64_t,AotFactory>> & llvmAotEntries() {
+        static vector<pair<uint64_t,AotFactory>> entries;
         return entries;
     }
 
@@ -105,15 +106,22 @@ namespace das {
         todo(&ctx);
     }
     static void registerLlvmAotFunctions ( AotLibrary & lib ) {
-        for ( auto & e : llvmAotEntries() ) {
-            lib.emplace(e.first, AotFactory(e.second));
+        for ( auto & [hash, factory] : llvmAotEntries() ) {
+            auto [it, inserted] = lib.emplace(hash, factory);
+            if ( !inserted && it->second.declineReason && !factory.declineReason ) {
+                it->second = factory;
+            }
         }
     }
     static AotListBase g_llvmAotList(registerLlvmAotFunctions);
 
     extern "C" void das_aot_register ( uint64_t aotHash, void * publ ) {
-        llvmAotEntries().emplace_back(aotHash, publ);
+        llvmAotEntries().emplace_back(aotHash, AotFactory(publ));
         llvmAotPendingPubl().push_back(publ);
+    }
+
+    extern "C" void das_aot_register_declined ( uint64_t aotHash, const char * reason ) {
+        llvmAotEntries().emplace_back(aotHash, AotFactory::declined(reason));
     }
 
     extern "C" void das_aot_register_globinit ( void (*fn)(Context*) ) {
@@ -704,7 +712,7 @@ extern "C" {
 
     DAS_API void WIN_EH_NO_ASAN jit_try_recover ( Block * try_block, Block * catch_block, void * lineInfo, Context * context ) {
         auto at = (LineInfoArg *) lineInfo;
-        auto aa = context->abiArg; auto acm = context->abiCMRES; auto fcd = context->fastCallDepth;
+        auto aa = context->abiArg; auto acm = context->abiCMRES; auto fcd = context->fastCallDepth; auto fcd2 = context->framedCallDepth;
         char * EP, * SP;
         context->stack.watermark(EP,SP);
         #if DAS_ENABLE_EXCEPTIONS
@@ -713,7 +721,7 @@ extern "C" {
             } catch ( const dasException & ) {
                 context->abiArg = aa;
                 context->abiCMRES = acm;
-                context->fastCallDepth = fcd;
+                context->fastCallDepth = fcd; context->framedCallDepth = fcd2;
                 context->stack.pop(EP,SP);
                 context->stopFlags = 0;
                 context->last_exception = context->exception;
@@ -730,7 +738,7 @@ extern "C" {
                 context->throwBuf = JB;
                 context->abiArg = aa;
                 context->abiCMRES = acm;
-                context->fastCallDepth = fcd; //-V1048
+                context->fastCallDepth = fcd; context->framedCallDepth = fcd2; //-V1048
                 context->stack.pop(EP,SP);
                 context->stopFlags = 0;
                 context->last_exception = context->exception;
@@ -1190,6 +1198,7 @@ DAS_API int32_t jit_run_main_guarded ( das::Context * ctx, void * mainFn, int32_
         das::TextPrinter tp;
         tp << "EXCEPTION: " << (ctx->getException() ? ctx->getException() : "unknown") << "\n";
         tp.output();    // TextWriter's dtor only frees its buffer — output() is what prints
+        das::jobque_teardown_or_exit_after_panic(3000);   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-panic-teardown
         return 1;
     }
     return rc;

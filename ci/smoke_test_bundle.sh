@@ -238,6 +238,21 @@ else
 fi
 
 echo
+echo "Shipped headers compile:"
+# The scan above sees only daScript/ includes; one translation unit compiled against the bundle's
+# include/ alone reaches every header simulate.h pulls in, wherever it lives. No POSIX c++ on a
+# Windows bundle or a bare box skips the row, as the python3 row does.
+HEADER_CXX="${CXX:-c++}"
+if [[ -n "$CPP_SUFFIX" ]] || ! "$HEADER_CXX" --version > /dev/null 2>&1; then
+    printf '  %-30s SKIP (no POSIX c++)\n' "simulate.h"
+else
+    HEADER_TU="$(mktemp -d)"
+    printf '#include "daScript/simulate/simulate.h"\n' > "$HEADER_TU/tu.cpp"
+    run_check "simulate.h" "$HEADER_CXX" -std=c++17 -fsyntax-only -I "$BUNDLE/include" "$HEADER_TU/tu.cpp"
+    rm -rf "$HEADER_TU"
+fi
+
+echo
 echo "Runtime launch:"
 # A stdio JSON-RPC server (the MCP server and the DAP bridge run from source, the watchdog's
 # LSP front in the static exe) is started on empty stdin: a clean exit is the only safe
@@ -373,12 +388,10 @@ fi
 # tutorial/scaffold invoking a tool the bundle does not carry (found live: the
 # AOT integration scaffolds). skills/ is excluded here: its own gate above owns
 # skills content, with repo-only marker semantics this raw grep cannot honor.
-# setup.das is excluded: it PROBES for the in-repo das-herd behind an exists-check, so
-# the literal is functional and inert in a bundle.
 # CHANGELIST.md is excluded: release history legitimately NAMES the utils/internal
 # split; prose there is documentation, not a reference that can dangle.
 printf '  %-30s ' "no utils/internal references"
-INTERNAL_REFS="$(grep -rIl 'utils/internal' "$BUNDLE" --exclude-dir=skills --exclude=setup.das --exclude=CHANGELIST.md 2>/dev/null || true)"
+INTERNAL_REFS="$(grep -rIl 'utils/internal' "$BUNDLE" --exclude-dir=skills --exclude=CHANGELIST.md 2>/dev/null || true)"
 if [[ -z "$INTERNAL_REFS" ]]; then
     echo "OK"
     PASS=$((PASS + 1))

@@ -233,6 +233,28 @@ struct TableWalkState {
 
 def private is_int64_or_uint64(t : Type) : bool => t == Type.tInt64 || t == Type.tUInt64
 
+//! the hint arguments that name a parameter - `noalias = p`,
+//! `nocapture = p`, `align16 = p` - as (kind, name)
+def private for_each_parameter_hint(annotations : AnnotationList;
+                                    blk : block<(kind : string; param_name : string)>) {
+    for (ann in annotations) {
+        if (ann.annotation.name != "hint") continue
+        for (arg in ann.arguments) {
+            if (arg.basicType != Type.tString) continue
+            if (arg.name == "noalias" || arg.name == "nocapture" || arg.name == "align16") {
+                invoke(blk, string(arg.name), string(arg.sValue))
+            }
+        }
+    }
+}
+
+def private has_parameter(arguments : dasvector`ptr`Variable; param_name : string) : bool {
+    for (a in arguments) {
+        if (a.name == param_name) return true
+    }
+    return false
+}
+
 [macro]
 class public LlvmJitVisitor : AstVisitor {
     adapter : VisitorAdapter?
@@ -375,7 +397,7 @@ class public LlvmJitVisitor : AstVisitor {
     def get_debug_file_location_by_name(filename : string) : LLVMOpaqueMetadata? =>
         di_file_of(g_di_builder, filename)
 
-    def di_current_scope : LLVMOpaqueMetadata ? =>
+    def di_current_scope : LLVMOpaqueMetadata? =>
         di_scopes |> empty() ? di_subprogram : di_scopes |> back()
 
     [arch(at="../ARCHITECTURE_DEBUG_INFO.md#di-scopes")]
@@ -473,19 +495,11 @@ class public LlvmJitVisitor : AstVisitor {
         // Skip user hints entirely on wasm32 — host-LLVM wasm codegen has had
         // miscompiles around them. Tracked alongside the alwaysinline gotcha.
         if (g_target_is_wasm) return <- (noalias <- noalias, nocapture <- nocapture)
-        for (ann in annotations) {
-            if (ann.annotation.name == "hint") {
-                for (arg in ann.arguments) {
-                    if (arg.name == "noalias") {
-                        if (arg.basicType == Type.tString) {
-                            noalias |> insert(string(arg.sValue))
-                        }
-                    } elif (arg.name == "nocapture") {
-                        if (arg.basicType == Type.tString) {
-                            nocapture |> insert(string(arg.sValue))
-                        }
-                    }
-                }
+        for_each_parameter_hint(annotations) $(kind, param_name) {
+            if (kind == "noalias") {
+                noalias |> insert(param_name)
+            } elif (kind == "nocapture") {
+                nocapture |> insert(param_name)
             }
         }
         return <- (noalias <- noalias, nocapture <- nocapture)
@@ -493,7 +507,21 @@ class public LlvmJitVisitor : AstVisitor {
 
     def append_basic_block(name : string) => LLVMAppendBasicBlockInContext(g_ctx, ffunc, name)
 
-    def process_function_hints(annotations : AnnotationList; var arguments : dasvector`ptr`Variable) {
+    //! every parameter hint of `owner` names one of its parameters
+    def check_hint_parameter_names(annotations : AnnotationList; arguments : dasvector`ptr`Variable;
+                                   owner : string) {
+        for_each_parameter_hint(annotations) $(kind, param_name) {
+            if (!has_parameter(arguments, param_name)) {
+                let params = join([for (a in arguments); string(a.name)], ", ")
+                failed("[hint({kind} = {param_name})] on {owner} names no parameter; " +
+                    "the parameters are: {params}")
+            }
+        }
+    }
+
+    def process_function_hints(annotations : AnnotationList; var arguments : dasvector`ptr`Variable;
+                               owner : string) {
+        check_hint_parameter_names(annotations, arguments, owner)
         var alwaysInline = false
         var noInline = false
         var optNone = false
@@ -541,14 +569,17 @@ class public LlvmJitVisitor : AstVisitor {
                         option_no_alias = true
                     } elif (arg.name == "unsafe_capture") {
                         option_no_capture = true
-                    } elif (arg.name == "align16" && arg.basicType == Type.tString) {
-                        for (a, ai in arguments, ucount()) {
-                            if (a.name == arg.sValue) {
-                                LLVMSetParamAlignment(LLVMGetParam(ffunc, ai), 16u)
-                            }
-                        }
                     } elif (arg.name == "vec3_ldu") {
                         LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = arg.bValue
+                    }
+                }
+            }
+        }
+        for_each_parameter_hint(annotations) $(kind, param_name) {
+            if (kind == "align16") {
+                for (a, ai in arguments, ucount()) {
+                    if (a.name == param_name) {
+                        LLVMSetParamAlignment(LLVMGetParam(ffunc, ai), 16u)
                     }
                 }
             }
@@ -637,6 +668,7 @@ class public LlvmJitVisitor : AstVisitor {
     // the two drift. use_option_flags: the definition reads the visitor's option_no_* state
     // (blocks inherit the enclosing function's); a declaration mirrors the eager-declare pass,
     // where that state is always fresh/false.
+    [arch(at="../ARCHITECTURE.md#pointer-alias-model")]
     def apply_impl_param_attrs(fn : LLVMOpaqueValue?; arguments : dasvector`ptr`Variable; result : TypeDeclPtr; captureType : LLVMOpaqueType?; isCmres : bool; annotations : AnnotationList; use_option_flags : bool) {
         var inscope nat <- build_noalias_list(annotations)
         for (a, ai in arguments, ucount()) {
@@ -647,8 +679,12 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMSetParamAlignment(param, uint(a._type.firstType.alignOf))
             }
             LLVMSetValueName(param, string(a.name))
+            //! a container, or a type holding one, is lock-written by `for`:
+            //! never readonly
+            let pointee = a._type.isPointer ? a._type.firstType : null
+            let lockable = a._type.isRef ? !a._type.canCopy : (pointee != null && !pointee.canCopy)
             if ((a._type.isRef || a._type.isPointer || a._type.isString) && a._type.flags.constant
-                    && !a.access_flags.access_ref) {
+                    && !a.access_flags.access_ref && !lockable) {
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.readonly)
             }
             if ((use_option_flags && option_no_alias) || nat.noalias |> key_exists(string(a.name))) {
@@ -748,7 +784,20 @@ class public LlvmJitVisitor : AstVisitor {
         if (is_never_fast_math(fun.annotations)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
+        mark_strict_aliasing(ffunc, fun)
+        mark_strict_aliasing(wfunc, fun)
         thisFunc = null
+    }
+
+    //! `[hint(strict_aliasing)]` opts in whatever the body does; the
+    //! program-wide exclusion set opts out; a block literal follows its
+    //! enclosing function
+    def mark_strict_aliasing(fn : LLVMOpaqueValue?; owner : FunctionPtr) {
+        if (has_hint_flag(owner.annotations, "strict_aliasing")) {
+            LLVMAddTargetDependentFunctionAttr(fn, JIT_STRICT_ALIASING_ATTR, "")
+        } elif (g_strict_aliasing_excluded |> key_exists(hash(get_mangled_name(owner)))) {
+            LLVMAddTargetDependentFunctionAttr(fn, JIT_NO_STRICT_ALIASING_ATTR, "")
+        }
     }
 
     // --jit-split-modules: a direct call may target a function whose pair lives in a SIBLING
@@ -982,7 +1031,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_function_entry(fun.at, hash(get_mangled_name(fun)),
                              fun.flags.hasMakeBlock || flags.emit_prologue,
                              fun.totalStackSize, fun.arguments)
-        process_function_hints(fun.annotations, fun.arguments)
+        process_function_hints(fun.annotations, fun.arguments, "{fun.name}")
         process_labels(fun.body)
         process_finally(fun.body)
         set_builder_location(fun.at)
@@ -1442,6 +1491,10 @@ class public LlvmJitVisitor : AstVisitor {
                         arg_val = LLVMBuildZExt(g_builder, arg_val, types.t_int32, "zext_{ai}")
                     }
                     arg_cast_type = types.t_int32
+                } elif (is_lattice_small_type(a._type.baseType)) {
+                    // the cast<T>::from slot convention, zero tail
+                    arg_val = cast_to_vec4f(a._type, arg_val)
+                    arg_cast_type = types.LLVMFloat4Type()
                 }
                 LLVMBuildStore2(g_builder, types, arg_cast_type, arg_val, arg_ptr)
             }
@@ -4535,11 +4588,15 @@ class public LlvmJitVisitor : AstVisitor {
             }
         }
         let stride = expr.makeType.stride
-        let emptyEmbeddedTuple = expr.makeType.baseType == Type.tTuple && empty(expr.structs)
+        var mkBaseT = expr.makeType
+        while (mkBaseT.baseType == Type.tFixedArray && mkBaseT.firstType != null) {
+            mkBaseT = mkBaseT.firstType
+        }
+        let emptyEmbeddedTuple = mkBaseT.baseType == Type.tTuple && empty(expr.structs)
         let partiallyInitStruct = !expr.makeFlags.doesNotNeedInit && !expr.makeFlags.initAllFields
         if ((partiallyInitStruct || emptyEmbeddedTuple) && stride != 0) {
             let total = expr.structs |> length
-            let bytes = max(total, 1) * stride
+            let bytes = total != 0 ? total * stride : expr.makeType.sizeOf
             let align = uint(expr.makeType.alignOf)
             LLVMBuildMemSet(g_builder, mks_ptr, 0ul, uint64(bytes), align)
         }
@@ -5781,7 +5838,7 @@ class public LlvmJitVisitor : AstVisitor {
             res = LLVMBuildPointerCast(g_builder, subE, type_to_llvm_type(ect), "cast_p")
         } elif (ect.baseType == Type.tFixedArray && subT.isPointer) {
             res = LLVMBuildPointerCast(g_builder, subE, LLVMPointerType(type_to_llvm_type(ect), 0u), "")
-        } elif (is_int64_or_uint64(ect.baseType) && subT.isPointer) {
+        } elif (ect.isInteger && subT.isPointer) {
             res = LLVMBuildPtrToInt(g_builder, subE, type_to_llvm_type(ect), "cast_p_i")
         } elif (subT.baseType == Type.tFunction && (ect.isPointer || is_int64_or_uint64(ect.baseType))) {
             // reinterpret<uint64>(f)
@@ -5800,7 +5857,14 @@ class public LlvmJitVisitor : AstVisitor {
         } elif ((ect.isPointer || ect.isString) && subT.isInteger) {
             res = LLVMBuildIntToPtr(g_builder, subE, type_to_llvm_type(ect), "cast_i_p")
         } elif (!ect.isRefType && !subT.isRefType) {
-            if (ect.sizeOf == subT.sizeOf) {
+            if (ect.isBool && subT.isInteger) {
+                let low_byte = (subT.sizeOf > 1
+                    ? LLVMBuildTrunc(g_builder, subE, types.t_int8, "trunc_cast") : subE)
+                res = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, low_byte,
+                    LLVMConstNull(LLVMTypeOf(low_byte)), "cast_bool")
+            } elif (subT.isBool && ect.isInteger) {
+                res = LLVMBuildZExt(g_builder, subE, type_to_llvm_type(ect), "zext_cast")
+            } elif (ect.sizeOf == subT.sizeOf) {
                 res = LLVMBuildBitCast(g_builder, subE, type_to_llvm_type(ect), "cast_r")
             } elif (ect.sizeOf > subT.sizeOf) {
                 if (subT.isSignedInteger) {
@@ -6527,7 +6591,9 @@ class public LlvmJitVisitor : AstVisitor {
     def override preVisitExprReturn(expr : ExprReturn?) {
         if (thisBlock != null) {
             if (expr.returnFunc != null) {
-                to_log(LOG_WARNING, "LLVM JIT: return inside try/recover leaves the try arm, not the function. at {describe(expr.at)}\n")
+                let fix = "move the return after the try"
+                failed_E(expr,
+                    "a return inside a try/recover arm is not supported under -jit; {fix}")
             }
             pre_visit_expr_return(expr, isCMRESType(thisBlock.returnType))
         } elif (thisFunc != null) {
@@ -6716,13 +6782,18 @@ class public LlvmJitVisitor : AstVisitor {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())
+        if (func != null) {
+            mark_strict_aliasing(ffunc, func)
+            mark_strict_aliasing(wfunc, func)
+        }
         // build wrapper function
         build_wrapper_function(fnmna, block_das_name(thisBlock, func), thisBlock.arguments, thisBlock.returnType, isCmres, captureType, thisBlock.at)
         debug_before_block(thisBlock, func)
         build_function_entry(expr.at, hash(fnmna),
             thisBlock.blockFlags.hasMakeBlock || flags.emit_prologue,
             SIZE_OF_PROLOGUE, thisBlock.arguments)
-        process_function_hints(thisBlock.annotations, thisBlock.arguments)
+        process_function_hints(thisBlock.annotations, thisBlock.arguments,
+            block_das_name(thisBlock, func))
         process_labels(expr)
         process_finally(expr)
         return <- fnmna
@@ -7436,7 +7507,7 @@ class public LlvmJitVisitor : AstVisitor {
         return tres
     }
 
-    def get_capture_param : LLVMOpaqueValue ? {
+    def get_capture_param : LLVMOpaqueValue? {
         if (thisBlock != null) {
             return LLVMGetParam(ffunc, uint(thisBlock.arguments |> length))
         } else {
@@ -7445,7 +7516,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
-    def get_context_param : LLVMOpaqueValue ? {
+    def get_context_param : LLVMOpaqueValue? {
         if (thisBlock != null) {
             return LLVMGetParam(ffunc, uint(thisBlock.arguments |> length + 1))
         } elif (thisFunc != null) {
@@ -7471,7 +7542,7 @@ class public LlvmJitVisitor : AstVisitor {
         return false
     }
 
-    def get_cmres_param : LLVMOpaqueValue ? {
+    def get_cmres_param : LLVMOpaqueValue? {
         // While building a heap array literal (makeArrayOnHeap), cmres-based element make-locals must
         // target arr.data (top of heapMkaData), not the enclosing function's cmres param.
         if (!(heapMkaData |> empty)) {
@@ -8107,9 +8178,16 @@ def public optimize_llvm_module(opt_level : uint; size_level : uint; inline_thre
 
 class public DisableJitVisitor : AstVisitor {
     disable : bool
+    reason : string
     uids : table<uint64, uint64>
     def TypeInfoVisitor {
         disable = false
+    }
+
+    def decline(why : string) {
+        to_log(LOG_WARNING, "LLVM JIT: {why}, falling back to interpreter.\n")
+        disable = true
+        reason = why
     }
 
     def override canVisitWithAliasSubexpression(expr : ExprAssume?) : bool => false
@@ -8118,27 +8196,25 @@ class public DisableJitVisitor : AstVisitor {
     // inside it, so expr.func there is legitimately null.
     def override canVisitFunctionArgumentInit(fun : Function?; arg : VariablePtr; value : ExpressionPtr) : bool =>
         false
-    // 16/8-bit lattice floor: data movement (loads/stores/moves/locals/indexing/swizzles) and the
-    // vec4f wrapper ABI lower natively; what still falls back is lattice values crossing a BUILTIN CALL
-    // boundary (ctors/converts/operators) — the builtin-address gates below catch those.
+    // 16/8-bit lattice floor: data movement and the vec4f wrapper ABI
+    // lower natively; what still falls back is a lattice value crossing a
+    // NON-INTEROP builtin call (ctors/converts/operators) - gated below.
     def lattice_fallback(t : TypeDeclPtr; at : LineInfo) {
         if (!disable && t != null && is_lattice_small_type(t.baseType)) {
-            to_log(LOG_WARNING, "LLVM JIT: 16/8-bit lattice type `{describe(t)}` at {at}, falling back to interpreter.\n")
-            disable = true
+            decline("16/8-bit lattice type `{describe(t)}` at {at}")
         }
     }
     def override preVisitExprTypeInfo(expr : ExprTypeInfo?) : void {
         if (expr.trait == "ast_typedecl" || expr.trait == "rtti_classinfo" || expr.trait == "rtti_typeinfo") {
             pass
         } else {
-            to_log(LOG_WARNING, "LLVM JIT: unsupported typeinfo trait `{expr.trait}` at {describe(expr.at)}, falling back to interpreter\n")
-            disable = true
+            decline("unsupported typeinfo trait `{expr.trait}` at {describe(expr.at)}")
         }
     }
 
     def override preVisitExprQuote(expr : ExprQuote?) : void {
-        to_log(LOG_WARNING, "LLVM JIT: raw quote( ) - daslib/quote lowering (the aot_macros gate) did not run for this module at {describe(expr.at)}, falling back to interpreter.\n")
-        disable = true
+        decline("raw quote( ) - daslib/quote lowering (the aot_macros gate) did not run " +
+            "for this module at {describe(expr.at)}")
     }
 
     def override preVisitExprForBody(expr : ExprFor?) : void {
@@ -8155,32 +8231,26 @@ class public DisableJitVisitor : AstVisitor {
         assume leftT = expr.left._type
         if (leftT.isHandle) {
             if (get_jit_clone(leftT.annotation) == null) {
-                to_log(LOG_WARNING, "LLVM JIT: clone of handled type `{describe(leftT)}` is not supported at {describe(expr.at)}, falling back to interpreter\n")
-                disable = true
+                decline("clone of handled type `{describe(leftT)}` is not supported " +
+                    "at {describe(expr.at)}")
             }
         } elif (!leftT.canCopy) {
-            to_log(LOG_WARNING, "LLVM JIT: clone of `{describe(leftT)}` is not supported at {describe(expr.at)}, falling back to interpreter\n")
-            disable = true
+            decline("clone of `{describe(leftT)}` is not supported at {describe(expr.at)}")
         }
     }
 
     def override preVisitExprAt(expr : ExprAt?) : void {
         if (expr.subexpr._type.isHandle && !handle_at_is_jitable(expr)) {
             let type_str = describe(expr.subexpr._type)
-            to_log(LOG_WARNING,
-                "LLVM JIT: annotation for type {type_str} at {describe(expr.at)} " +
-                "implements no jitGetAt, keeping interpreter mode.\n")
-            disable = true
+            decline("annotation for type {type_str} at {describe(expr.at)} implements no jitGetAt")
         }
     }
 
     def override preVisitExprForSource(var expr : ExprFor?, var source : ExpressionPtr, last : bool) {
         if (source._type.isHandle && !handle_each_is_jitable(source)) {
             let type_str = describe(source._type)
-            to_log(LOG_WARNING,
-                "LLVM JIT: annotation for type {type_str} at {describe(expr.at)} " +
-                "implements no jitGetEach, keeping interpreter mode.\n")
-            disable = true
+            decline("annotation for type {type_str} at {describe(expr.at)} " +
+                "implements no jitGetEach")
         }
     }
 
@@ -8191,26 +8261,27 @@ class public DisableJitVisitor : AstVisitor {
         }
         if (expr.func.flags.builtIn && !expr.func.flags.interopFn && get_builtin_function_address(expr.func) == null) {
             if (!has_intrinsic(expr) && !is_dasbind_late(expr.func)) {
-                to_log(LOG_WARNING, "LLVM JIT: unsupported builtin `{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}, falling back to interpreter.\n")
-                disable = true
+                decline("unsupported builtin `{expr.func._module.name}::{expr.func.name}` " +
+                    "at {describe(expr.at)}")
             }
         }
-        if (!disable && expr.func.flags.builtIn && !has_intrinsic(expr)) {
-            // lattice values crossing a builtin call lower as intrinsics (ctors/converts/sat-narrows
-            // emit IR directly); anything NOT in the intrinsic tables hits the direct-extern ABI, where
-            // LLVM half / packed vectors mismatch the C++ das slot conventions — those still fall back.
-            var lattice = is_lattice_small_type(expr._type.baseType)
+        if (!disable && expr.func.flags.builtIn && !expr.func.flags.interopFn
+                && !has_intrinsic(expr)) {
+            // lattice values cross a builtin call as intrinsics or in interop
+            // vec4f slots; the direct-extern ABI has no half / packed-vector
+            // form, so those calls still fall back. A ref crosses nothing.
+            var lattice = !expr._type.isRef && is_lattice_small_type(expr._type.baseType)
             if (!lattice) {
                 for (arg in expr.arguments) {
-                    if (is_lattice_small_type(arg._type.baseType)) {
+                    if (!arg._type.isRef && is_lattice_small_type(arg._type.baseType)) {
                         lattice = true
                         break
                     }
                 }
             }
             if (lattice) {
-                to_log(LOG_WARNING, "LLVM JIT: 16/8-bit lattice type crosses `{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}, falling back to interpreter.\n")
-                disable = true
+                decline("16/8-bit lattice type crosses " +
+                    "`{expr.func._module.name}::{expr.func.name}` at {describe(expr.at)}")
             }
         }
     }

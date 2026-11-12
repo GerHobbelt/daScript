@@ -1,7 +1,7 @@
 #include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
-#include "daScript/ast/ast_generate.h"
+#include "ast_generate.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/aot_builtin_ast.h"
@@ -1310,6 +1310,7 @@ namespace das {
         "never_inline",                 Type::tBool,    // module-wide inline opt-out (ast_inline.cpp)
         // fusion registered via its CodeOfPolicies field
         "remove_unused_symbols",        Type::tBool,
+        "strict_aliasing",              Type::tBool,
     // language
         "always_export_initializer",    Type::tBool,
         "infer_time_folding",           Type::tBool,

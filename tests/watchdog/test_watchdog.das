@@ -2,13 +2,14 @@ options gen2
 options no_aot
 
 require dastest/testing_boost public
-require math
 require daslib/fio
 require daslib/json_boost
 require daslib/strings_boost
 require ../../utils/watchdog/watchdog.das
 require ../stddlg/_tray_rig.das
 require stbimage   // stbi_write_png_to_memory - the crafted icon fixtures
+require daslib/network   // probe_local_port - the health test's free port
+require dashv   // hv_set_log_file - libhv's log moves out of a temp root
 
 // argv[0] is the daslang running dastest; the supervised "program" is that binary running the
 // fixture, so program mode and script mode both spawn a real daslang child. Absolute, because a
@@ -21,16 +22,10 @@ def das_exe() : string {
 def fixture_path() : string =>
     path_join(get_das_root(), "tests/watchdog/_fixture_watchdog_child.das")
 
-//! a deadline on a child's startup or exit, never a claim about speed: a Debug host compiles
-//! what the child requires several times slower, so the deadline stretches threefold there,
-//! never past five minutes
-def guard(seconds : float) : float =>
-    shared_module_extension() == "_debug.shared_module" ? min(seconds * 3.0, 300.0) : seconds
-
 //! the deadline on a supervision whose child runs in script mode (`daslang -jit`): every launch
 //! JITs the fixture's whole require closure into a fresh cwd with no cache, about ten seconds on a
 //! Release host and near sixty on the leak-tracking RelWithDebInfo one, and the cells wait for two
-def script_mode_guard() : float => guard(180.0)
+def script_mode_guard() : float => child_deadline(180.0)
 
 def make_temp(t : T?; prefix : string) : string {
     let tmp = create_temp_directory_result(prefix)
@@ -103,7 +98,7 @@ def run_bounded(t : T?; var sup : Supervisor?; seconds : float) : int {
             t |> failure("supervision did not end within {seconds} s: {event_names(read_events(sup.cfg.log))}")
             sup->request_stop()
             let grace = ref_time_ticks()
-            while (!sup->tick() && float(get_time_usec(grace)) < guard(30.0) * 1000000.0) {
+            while (!sup->tick() && float(get_time_usec(grace)) < child_deadline(30.0) * 1000000.0) {
                 sleep(50u)
             }
             break
@@ -122,7 +117,7 @@ def jit_runs() : bool {
     var code : int
     unsafe {
         var p = spawn_process(argv, "", no_env)
-        code = process_wait(p, guard(60.0))
+        code = process_wait(p, child_deadline(60.0))
         close_process(p)
     }
     return code == 2
@@ -134,7 +129,7 @@ def skip_without_jit(t : T?) : bool {
     return true
 }
 
-[test]
+[test(description = "each supervisor state has its status line and badge and equal folds compare without text")]
 def test_tray_status_line(t : T?) {
     t |> run("each supervisor state has its line and its badge") @(t : T?) {
         var line = tray_status_line(TrayStatus(child_pid = 0, restart_seconds = 3, last_exit_code = 9))
@@ -184,7 +179,7 @@ def test_tray_status_line(t : T?) {
     }
 }
 
-[test]
+[test(description = "tuner events fold into a plan, kernel and end state that opens and closes the run")]
 def test_tune_fold(t : T?) {
     t |> run("plan opens the run, begin names the kernel, the last end closes it") @(t : T?) {
         var f = TuneFold()
@@ -208,7 +203,7 @@ def test_tune_fold(t : T?) {
     }
 }
 
-[test]
+[test(description = "the origin of a URL is its scheme and authority with a trailing slash")]
 def test_url_origin(t : T?) {
     t |> run("the origin is the scheme and authority with a trailing slash") @(t : T?) {
         t |> equal(url_origin("http://127.0.0.1:8080/v1/models"), "http://127.0.0.1:8080/")
@@ -222,7 +217,7 @@ def test_url_origin(t : T?) {
     }
 }
 
-[test]
+[test(description = "the tray page comes from the tray URL, else the health URL's origin, and Open is live only while the child is green or running")]
 def test_tray_page_and_open(t : T?) {
     t |> run("the page comes from --tray-url, else the polled health URL's origin, else nowhere") @(t : T?) {
         t |> equal(tray_page_url("http://box:1/", "http://127.0.0.1:8080/v1/models", true), "http://box:1/")
@@ -247,7 +242,7 @@ def pixel(px : array<uint8>; side, x, y : int) : int4 {
     return int4(int(px[i]), int(px[i + 1]), int(px[i + 2]), int(px[i + 3]))
 }
 
-[test]
+[test(description = "the tray mark places the disc, the moat and the state badges where each state puts them")]
 def test_tray_mark(t : T?) {
     t |> run("the disc, the moat and the badges land where the states put them") @(t : T?) {
         let base <- tray_mark(32, "base")
@@ -289,7 +284,7 @@ def spawn_tray_watchdog(root, url, mode : string; env : array<string>) : process
 //! `unavailable`, `ready` (the child runs under a live icon), or empty after the 30 s guard.
 def wait_for_tray(var wd : process; log_path : string) : string {
     let started = ref_time_ticks()
-    while (float(get_time_usec(started)) < guard(30.0) * 1000000.0) {
+    while (float(get_time_usec(started)) < child_deadline(30.0) * 1000000.0) {
         unsafe(process_drain(wd) $(_line) {
         })
         let events <- read_events(log_path)
@@ -343,13 +338,14 @@ def with_tray_watchdog(t : T?; url, mode : string; env : array<string>; blk : bl
 //! Ends a parked run the way an operator's Shutdown would on a platform the test cannot click.
 def stop_parked_run(t : T?; var wd : process; root : string) {
     fwrite(tray_stop_file(root), "stop\n")
-    t |> equal(wait_exit_draining(wd, guard(30.0)), 0, "supervision ended with 0 once the child left on the stop file")
+    t |> equal(wait_exit_draining(wd, child_deadline(30.0)), 0,
+               "supervision ended with 0 once the child left on the stop file")
     let events <- read_events(tray_log_path(root))
     t |> equal(count_event(events, "intentional_shutdown"), 1)
     t |> equal(count_event(events, "watchdog_stopped"), 1)
 }
 
-[test]
+[test(description = "the tray menu carries the status line, Open and Shutdown, and Shutdown ends supervision with exit code 0")]
 def test_tray_shutdown_over_private_bus(t : T?) {
     if (!dbus_tools_present()) {
         t |> skip("no /usr/bin/dbus-daemon or dbus-send here: the Linux tray rides D-Bus")
@@ -384,7 +380,8 @@ def test_tray_shutdown_over_private_bus(t : T?) {
                 let tooltip = dbus_send_to(address, dest, true, "/StatusNotifierItem", "org.freedesktop.DBus.Properties.Get", ["string:org.kde.StatusNotifierItem", "string:ToolTip"])
                 dump_has(t, tooltip, "wdtray - running", "the tooltip carries the same line")
                 dbus_send_to(address, dest, false, "/MenuBar", "com.canonical.dbusmenu.Event", ["int32:{TRAY_SHUTDOWN_ID}", "string:clicked", "variant:int32:0", "uint32:0"])
-                t |> equal(wait_exit_draining(wd, guard(120.0)), 0, "supervision ended with 0 after the tray's Shutdown")
+                t |> equal(wait_exit_draining(wd, child_deadline(120.0)), 0,
+                           "supervision ended with 0 after the tray's Shutdown")
                 let events <- read_events(tray_log_path(root))
                 t |> equal(count_event(events, "tray_started"), 1)
                 t |> equal(count_event(events, "tray_shutdown_requested"), 1)
@@ -399,7 +396,7 @@ def test_tray_shutdown_over_private_bus(t : T?) {
 }
 
 //! macOS: the status item's help text is the tooltip, read back through System Events.
-[test]
+[test(description = "the macOS status item's tooltip is the watchdog's status line")]
 def test_tray_status_item_macos(t : T?) {
     if (!fexist("/usr/bin/osascript")) {
         t |> skip("no /usr/bin/osascript here: this arm reads the macOS status item through System Events")
@@ -429,7 +426,7 @@ def test_tray_status_item_macos(t : T?) {
 
 //! Windows has no scriptable route to the notification area: this arm proves the wiring reaches
 //! `tray_started` on an interactive desktop and gives the icon up in session 0.
-[test]
+[test(description = "on Windows the watchdog shows its icon on an interactive desktop or reports it unavailable")]
 def test_tray_windows_smoke(t : T?) {
     if (!fexist("C:\\Windows\\explorer.exe")) {
         t |> skip("not Windows")
@@ -454,12 +451,13 @@ def test_tray_windows_smoke(t : T?) {
 
 //! Supervision under --tray completes whether the icon exists - finish() tears it down and the
 //! crash notification went through it - or not: the icon is never fatal.
-[test]
+[test(description = "supervision of a crash-then-ok child under --tray ends with 0 whether or not an icon exists", timeout = 1200)]
 def test_tray_supervision_completes(t : T?) {
     t |> run("crash-then-ok under --tray ends with 0 with or without an icon") @(t : T?) {
         let no_env : array<string>
         with_tray_watchdog(t, "", "crash-then-ok", no_env) $(var wd; root; verdict) {
-            t |> equal(wait_exit_draining(wd, guard(60.0)), 0, "supervision ended with 0 (tray {verdict})")
+            t |> equal(wait_exit_draining(wd, child_deadline(60.0)), 0,
+                       "supervision ended with 0 (tray {verdict})")
             let events <- read_events(tray_log_path(root))
             t |> equal(count_event(events, "child_started"), 2)
             t |> equal(count_event(events, "crash"), 1)
@@ -479,7 +477,7 @@ def event_number(events : array<JsonValue?>; name, key : string) : double {
 
 //! The supervisor's own heaps stay bounded under a talkative child: every line becomes a log
 //! record, and the host collects between ticks.
-[test]
+[test(description = "twenty thousand child output lines leave the supervisor's string heap under two megabytes")]
 def test_heaps_stay_bounded_under_a_chatty_child(t : T?) {
     t |> run("twenty thousand child lines leave the string heap under two megabytes") @(t : T?) {
         let root = make_temp(t, "wd chatty ")
@@ -491,7 +489,7 @@ def test_heaps_stay_bounded_under_a_chatty_child(t : T?) {
         argv |> push_from(child_args(state_dir, "chatty"))
         let no_env : array<string>
         var wd = unsafe(spawn_process(argv, root, no_env))
-        t |> equal(wait_exit_draining(wd, guard(120.0)), 0, "supervision ended with 0")
+        t |> equal(wait_exit_draining(wd, child_deadline(120.0)), 0, "supervision ended with 0")
         unsafe(close_process(wd))
         let events <- read_events(path_join(root, "logs/wdchatty-watchdog.log"))
         t |> equal(count_event(events, "child"), 20000, "every line reached the log")
@@ -502,7 +500,7 @@ def test_heaps_stay_bounded_under_a_chatty_child(t : T?) {
     }
 }
 
-[test]
+[test(description = "watchdog.json sets flag defaults, a command-line flag wins over it, and arguments after -- go to the child")]
 def test_config_layering(t : T?) {
     t |> run("watchdog.json sets flag defaults, a flag on the command line wins, -- goes to the child") @(t : T?) {
         let root = make_temp(t, "wd config ")
@@ -523,6 +521,7 @@ def test_config_layering(t : T?) {
             t |> equal(with_tail.cfg.server_args[1], "child arg")
         }
         t |> equal(with_tail.cfg.name, "fromjson", "the config's name applies when no flag names one")
+        t |> equal(with_tail.cfg.unhealthy_timeout, 120.0, "the unhealthy timeout is on by default")
         t |> success(ends_with(with_tail.cfg.log, "fromjson-watchdog.log"), "log path keyed on the name: {with_tail.cfg.log}")
         fwrite(path_join(root, "watchdog.json"), "\{\"helth_url\": \"x\"\}")
         let typo <- resolve_config(["--program", das_exe()], root)
@@ -532,7 +531,7 @@ def test_config_layering(t : T?) {
     }
 }
 
-[test]
+[test(description = "a leading tilde means the home directory and the log, pid file, dumps and crash bundles resolve under state_dir while the child still runs in cwd")]
 def test_state_dir(t : T?) {
     t |> run("~ is the home directory, alone or leading a path; anything else is untouched") @(t : T?) {
         t |> equal(expand_home("~", "/h"), "/h")
@@ -564,7 +563,7 @@ def test_state_dir(t : T?) {
     }
 }
 
-[test]
+[test(description = "the watchdog discovers script mode or program mode from the files beside it, rejects ambiguous or empty layouts and finds a daspkg bundle's executable, config and assets")]
 def test_discovery(t : T?) {   // nolint:STYLE038 — one layout fixture per arm, each a straight list of assertions
     t |> run("main.das beside bin/Release/daslang means script mode; two exes are ambiguous; nothing is an error") @(t : T?) {
         let root = make_temp(t, "wd discover ")
@@ -680,7 +679,7 @@ def test_discovery(t : T?) {   // nolint:STYLE038 — one layout fixture per arm
     }
 }
 
-[test]
+[test(description = "the dasllama mark's ICO decodes to its largest PNG frame with the badge on it, and a non-image or missing file names the reason")]
 def test_tray_icon(t : T?) {
     t |> run("the dasllama mark's ICO decodes to its largest PNG frame, and the badge lands on it") @(t : T?) {
         let path = path_join(get_das_root(), "utils/dasllama-server/tray.ico")
@@ -808,7 +807,7 @@ def load_crafted(dir, name : string; bytes : array<uint8>) : TrayIcon {
     return <- tray_icon_load(path)
 }
 
-[test]
+[test(description = "every malformed or oversize icon file is refused by name and PNG and ICO files with the same pixels are both accepted")]
 def test_tray_icon_refusals(t : T?) {
     t |> run("every malformed or oversize icon file is refused by name, never mapped or decoded blind") @(tt : T?) {
         let dir = make_temp(tt, "wd icons ")
@@ -859,7 +858,7 @@ def test_tray_icon_refusals(t : T?) {
     }
 }
 
-[test]
+[test(description = "only a forward move in the stage rank reports and a tuner restart rewinds the rank")]
 def test_stages_are_ranked_and_monotonic(t : T?) {
     t |> run("only a forward move reports; the tune restart rewinds the rank") @(t : T?) {
         var detector = new StageDetector()
@@ -887,7 +886,7 @@ def test_stages_are_ranked_and_monotonic(t : T?) {
     }
 }
 
-[test]
+[test(description = "an @tune line splits into a kind and key-value fields and other lines do not parse")]
 def test_parse_child_event(t : T?) {
     t |> run("@tune <kind> k=v ... splits into a kind and fields; other lines do not") @(t : T?) {
         let ev <- parse_child_event("@tune plan scope=metal total=12", "@tune ")
@@ -899,7 +898,7 @@ def test_parse_child_event(t : T?) {
     }
 }
 
-[test]
+[test(description = "the event log writes one JSON object per line with ts and event and rotates at the size cap")]
 def test_emitter_envelope_and_rotation(t : T?) {
     t |> run("one JSON object per line with ts and event, fields beside them; the file rotates at the size cap") @(t : T?) {
         let root = make_temp(t, "wd log ")
@@ -929,7 +928,7 @@ def test_emitter_envelope_and_rotation(t : T?) {
     }
 }
 
-[test]
+[test(description = "a crashing child is reported, bundled and restarted with backoff and a clean exit 0 ends supervision", timeout = 1200)]
 def test_supervise_crash_then_clean_exit(t : T?) {
     t |> run("a crash is reported, bundled and restarted with backoff; exit 0 ends supervision") @(t : T?) {
         notifications_enabled = false
@@ -946,7 +945,8 @@ def test_supervise_crash_then_clean_exit(t : T?) {
         var sup = watchdog_start(program_mode_args(root, state_dir, "crash-then-ok"), root, 0, code)
         t |> success(sup != null, "supervision started (code {code})")
         if (sup == null) return
-        t |> equal(run_bounded(t, sup, guard(60.0)), 0, "supervision ends with 0 after the child's clean exit")
+        t |> equal(run_bounded(t, sup, child_deadline(60.0)), 0,
+                   "supervision ends with 0 after the child's clean exit")
         let events <- read_events(sup.cfg.log)
         t |> equal(count_event(events, "child_started"), 2, "the child ran twice: {event_names(events)}")
         t |> equal(event_int(events, "crash", "code"), 9, "the first exit was reported as a crash")
@@ -975,7 +975,7 @@ def test_supervise_crash_then_clean_exit(t : T?) {
     }
 }
 
-[test]
+[test(description = "a child exit code 4 relaunches the child at once with no crash report")]
 def test_supervise_config_restart(t : T?) {
     t |> run("exit 4 relaunches at once with no crash report") @(t : T?) {
         notifications_enabled = false
@@ -993,7 +993,7 @@ def test_supervise_config_restart(t : T?) {
         if (sup == null) return
         t |> success(stat(path_join(wd_state, "logs")).is_dir, "the supervisor made its state directory's logs/")
         t |> success(ends_with(replace(sup.cfg.log, "\\", "/"), "wdstate/logs/wdtest-watchdog.log"), "its log lives there: {sup.cfg.log}")
-        t |> equal(run_bounded(t, sup, guard(60.0)), 0)
+        t |> equal(run_bounded(t, sup, child_deadline(60.0)), 0)
         let events <- read_events(sup.cfg.log)
         t |> equal(count_event(events, "config_restart_relaunch"), 1, "{event_names(events)}")
         t |> equal(count_event(events, "crash"), 0, "no crash was reported")
@@ -1006,7 +1006,7 @@ def test_supervise_config_restart(t : T?) {
     }
 }
 
-[test]
+[test(description = "in script mode exit code 3 after the restart marker relaunches the child at once")]
 def test_supervise_tune_bootstrap(t : T?) {
     t |> run("script mode: exit 3 after the restart marker relaunches at once") @(t : T?) {
         if (skip_without_jit(t)) return
@@ -1034,7 +1034,7 @@ def test_supervise_tune_bootstrap(t : T?) {
     }
 }
 
-[test]
+[test(description = "in script mode exit code 3 without the restart marker is a tuner abort relaunched with backoff and not a crash")]
 def test_supervise_tune_abort_backs_off(t : T?) {
     t |> run("script mode: exit 3 without the restart marker is a tuner abort - relaunched with backoff, not a crash") @(t : T?) {
         if (skip_without_jit(t)) return
@@ -1063,7 +1063,252 @@ def test_supervise_tune_abort_backs_off(t : T?) {
     }
 }
 
-[test]
+[test(description = "a child that served and then stops answering health polls for the unhealthy timeout is terminated, reported as a crash and restarted", timeout = 1200)]
+def test_unhealthy_timeout_restarts_a_stalled_child(t : T?) {
+    t |> run("the stalled child is terminated after the timeout, its exit is a crash") @(t : T?) {
+        notifications_enabled = false
+        let root = make_temp(t, "wd stall ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)
+        t |> success(port > 0, "a free port was found")
+        if (port <= 0) return
+        var args <- ["--program", das_exe(), "--name", "wdstall", "--cwd", root,
+            "--health-url", "http://127.0.0.1:{port}/health", "--health-interval", "0.5",
+            "--unhealthy-timeout", "2", "--stable-seconds", "0.1", "--max-restart-delay", "0.5",
+            "--no-crash-bundle", "--"]
+        args |> push_from(child_args(state_dir, "serve-then-stall"))
+        args |> push("{port}")
+        var code = 0
+        var sup = watchdog_start(args, root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        t |> equal(run_bounded(t, sup, child_deadline(90.0)), 0,
+                   "supervision ends with 0 after the relaunched child's clean exit")
+        let events <- read_events(sup.cfg.log)
+        t |> equal(count_event(events, "child_started"), 2,
+                   "the child ran twice: {event_names(events)}")
+        t |> equal(count_event(events, "unhealthy_timeout"), 1,
+                   "one unhealthy timeout: {event_names(events)}")
+        t |> success(event_int(events, "unhealthy_timeout", "after_s") >= 2,
+                     "the timeout fired after the configured seconds")
+        t |> equal(count_event(events, "terminate_requested"), 0,
+                   "the stop ladder's own event is not the hang's")
+        t |> equal(count_event(events, "crash"), 1,
+                   "the terminated child's exit is reported as a crash")
+        t |> equal(count_event(events, "kill_requested"), 0,
+                   "the terminate ended the child; the kill step never ran")
+        t |> equal(count_event(events, "intentional_shutdown"), 1)
+        var served = false
+        for (ev in events) {
+            if ((ev?["event"] ?? "") == "health" && (ev?["ok"] ?? false)) {
+                served = true
+            }
+        }
+        t |> success(served, "the first child answered a health poll before it stalled")
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+}
+
+//! the args of a health-polled program-mode supervision of `mode` on
+//! `port`, polled every `interval` seconds, with `extra` flags
+def health_mode_args(root, state_dir, mode : string; port : int; interval : string;
+                     extra : array<string>) : array<string> {
+    var args <- ["--program", das_exe(), "--name", "wdhealth", "--cwd", root,
+        "--health-url", "http://127.0.0.1:{port}/health", "--health-interval", interval,
+        "--stable-seconds", "0.1", "--max-restart-delay", "0.5", "--no-crash-bundle"]
+    args |> push_from(extra)
+    args |> push("--")
+    args |> push_from(child_args(state_dir, mode))
+    args |> push("{port}")
+    return <- args
+}
+
+//! whether the log holds a `health` transition to `ok` naming `was`
+def health_transition_seen(log_path : string; ok : bool) : bool {
+    for (ev in read_events(log_path)) {
+        if ((ev?["event"] ?? "") == "health" && (ev?["ok"] ?? !ok) == ok && ev?["was"] != null) {
+            return true
+        }
+    }
+    return false
+}
+
+//! ticks until a health transition to `ok` is logged, or `seconds`
+//! pass; whether it was seen
+def tick_until_health(var sup : Supervisor?; ok : bool; seconds : float) : bool {
+    let started = ref_time_ticks()
+    while (float(get_time_usec(started)) < seconds * 1000000.0) {
+        sup->tick()
+        if (health_transition_seen(sup.cfg.log, ok)) return true
+    }
+    return false
+}
+
+//! ticks for `seconds`
+def tick_for(var sup : Supervisor?; seconds : float) {
+    let started = ref_time_ticks()
+    while (float(get_time_usec(started)) < seconds * 1000000.0) {
+        sup->tick()
+    }
+}
+
+//! removes a health-polling supervision's root: libhv's log, which
+//! the failed polls opened under it, moves to the run's temp dir
+//! first, and a just-terminated child gets time to let go of its cwd
+def remove_health_root(t : T?; root : string) {
+    hv_set_log_file(path_join(test_temp_dir(), "libhv"))
+    let started = ref_time_ticks()
+    var removed = false
+    while (!removed && float(get_time_usec(started)) < 5000000.0) {
+        let cleanup = rmdir_rec_result(root)
+        removed = cleanup is value && cleanup as value
+        if (!removed) sleep(100u)
+    }
+    t |> success(removed, "temp dir removed")
+}
+
+[test(description = "the unhealthy timeout leaves a healthy child, a child that never served, a run with the timeout off, and a child already being stopped to the paths they were on", timeout = 1200)]
+def test_unhealthy_timeout_guards(t : T?) {   // nolint:STYLE038 — one guard per arm, one child each
+    notifications_enabled = false
+    t |> run("a child healthy for longer than the timeout is never terminated") @(t : T?) {
+        let root = make_temp(t, "wd healthy ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)
+        var code = 0
+        var sup = watchdog_start(health_mode_args(root, state_dir, "serve-then-exit", port, "0.5",
+            ["--unhealthy-timeout", "1"]), root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        t |> equal(run_bounded(t, sup, child_deadline(60.0)), 0,
+                   "the child's own exit 0 ends supervision")
+        let events <- read_events(sup.cfg.log)
+        t |> success(health_transition_seen(sup.cfg.log, true),
+                     "the child served: {event_names(events)}")
+        t |> equal(count_event(events, "unhealthy_timeout"), 0, "{event_names(events)}")
+        t |> equal(count_event(events, "intentional_shutdown"), 1)
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+    t |> run("a timeout shorter than the poll interval still waits for the next poll") @(t : T?) {
+        let root = make_temp(t, "wd blip ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)
+        var code = 0
+        // one poll fails during the blip; a half-second timeout would fire
+        // before the two-second interval brings the recovery, so the window
+        // must stretch to the interval
+        var sup = watchdog_start(health_mode_args(root, state_dir, "serve-blip-serve", port, "2",
+            ["--unhealthy-timeout", "0.5"]), root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        t |> equal(run_bounded(t, sup, child_deadline(60.0)), 0,
+                   "the child's own exit 0 ends supervision")
+        let events <- read_events(sup.cfg.log)
+        t |> success(health_transition_seen(sup.cfg.log, false),
+                     "one poll failed during the blip: {event_names(events)}")
+        t |> equal(count_event(events, "unhealthy_timeout"), 0, "{event_names(events)}")
+        t |> equal(count_event(events, "child_exited"), 1, "one child, one clean exit")
+        t |> equal(count_event(events, "intentional_shutdown"), 1)
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+    t |> run("a child that never served is not terminated however long it fails") @(t : T?) {
+        let root = make_temp(t, "wd unserved ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)   // nothing listens: every poll fails
+        var code = 0
+        var sup = watchdog_start(health_mode_args(root, state_dir, "park", port, "0.5",
+            ["--unhealthy-timeout", "1", "--stop-file", path_join(root, "stop")]), root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        tick_for(sup, 3.0)
+        let before <- read_events(sup.cfg.log)
+        t |> equal(count_event(before, "unhealthy_timeout"), 0, "{event_names(before)}")
+        t |> equal(count_event(before, "child_exited"), 0,
+                   "the child is still parked: {event_names(before)}")
+        sup->request_stop()
+        t |> equal(run_bounded(t, sup, child_deadline(30.0)), 0)
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+    t |> run("--unhealthy-timeout 0 never terminates a stalled child") @(t : T?) {
+        let root = make_temp(t, "wd timeout off ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)
+        var code = 0
+        var sup = watchdog_start(health_mode_args(root, state_dir, "serve-then-stall", port, "0.5",
+            ["--unhealthy-timeout", "0", "--no-shutdown"]), root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        t |> success(tick_until_health(sup, false, child_deadline(30.0)),
+                     "the child served and then stalled")
+        tick_for(sup, 3.0)
+        let before <- read_events(sup.cfg.log)
+        t |> equal(count_event(before, "unhealthy_timeout"), 0, "{event_names(before)}")
+        t |> equal(count_event(before, "child_exited"), 0,
+                   "the stalled child is still running: {event_names(before)}")
+        sup->request_stop()
+        t |> equal(run_bounded(t, sup, child_deadline(30.0)), 0)
+        t |> equal(count_event(read_events(sup.cfg.log), "terminate_requested"), 1,
+                   "the stop ladder ended it")
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+    t |> run("a stop requested while the child is unhealthy runs the stop ladder") @(t : T?) {
+        let root = make_temp(t, "wd stop unhealthy ")
+        if (empty(root)) return
+        let state_dir = path_join(root, "state")
+        mkdir(state_dir)
+        let port = probe_local_port("127.0.0.1", 0)
+        var code = 0
+        // the stalled child never reads the stop file, so the stop ladder
+        // terminates it after its own timeout - longer than the unhealthy
+        // timeout, which must stay silent meanwhile
+        var sup = watchdog_start(health_mode_args(root, state_dir, "serve-then-stall", port, "0.5",
+            ["--unhealthy-timeout", "1", "--stop-file", path_join(root, "stop"),
+             "--stop-timeout", "3"]), root, 0, code)
+        t |> success(sup != null, "supervision started (code {code})")
+        if (sup == null) return
+        t |> success(tick_until_health(sup, false, child_deadline(30.0)),
+                     "the child served and then stalled")
+        sup->request_stop()
+        t |> equal(run_bounded(t, sup, child_deadline(30.0)), 0,
+                   "a stop the host asked for ends with 0")
+        let events <- read_events(sup.cfg.log)
+        t |> equal(count_event(events, "unhealthy_timeout"), 0, "{event_names(events)}")
+        t |> equal(count_event(events, "stop_file_requested"), 1)
+        t |> equal(count_event(events, "terminate_requested"), 1,
+                   "the stop ladder's terminate: {event_names(events)}")
+        t |> equal(count_event(events, "crash"), 0, "a stop is not a crash")
+        unsafe {
+            delete sup
+        }
+        remove_health_root(t, root)
+    }
+}
+
+[test(description = "with --no-shutdown a stop request terminates the child instead of asking it")]
 def test_request_stop_terminates_with_no_shutdown(t : T?) {
     t |> run("--no-shutdown: the stop request terminates the child instead of asking it") @(t : T?) {
         notifications_enabled = false
@@ -1079,7 +1324,7 @@ def test_request_stop_terminates_with_no_shutdown(t : T?) {
         if (sup == null) return
         var parked = false
         let started = ref_time_ticks()
-        while (!parked && float(get_time_usec(started)) < guard(15.0) * 1000000.0) {
+        while (!parked && float(get_time_usec(started)) < child_deadline(15.0) * 1000000.0) {
             sup->tick()
             for (ev in read_events(sup.cfg.log)) {
                 if ((ev?["event"] ?? "") == "child" && (ev?["message"] ?? "") == "parked") {
@@ -1091,7 +1336,7 @@ def test_request_stop_terminates_with_no_shutdown(t : T?) {
         sup->request_stop()
         var done = false
         let stop_started = ref_time_ticks()
-        while (!done && float(get_time_usec(stop_started)) < guard(15.0) * 1000000.0) {
+        while (!done && float(get_time_usec(stop_started)) < child_deadline(15.0) * 1000000.0) {
             done = sup->tick()
         }
         t |> success(done, "supervision ended after the stop request")
@@ -1108,7 +1353,7 @@ def test_request_stop_terminates_with_no_shutdown(t : T?) {
     }
 }
 
-[test]
+[test(description = "a stop request writes the stop file so the parked child exits 0 and supervision ends")]
 def test_request_stop_uses_the_stop_file(t : T?) {
     t |> run("the host's stop request writes the stop file; the parked child exits 0 and supervision ends") @(t : T?) {
         notifications_enabled = false
@@ -1125,7 +1370,7 @@ def test_request_stop_uses_the_stop_file(t : T?) {
         if (sup == null) return
         var parked = false
         let started = ref_time_ticks()
-        while (!parked && float(get_time_usec(started)) < guard(15.0) * 1000000.0) {
+        while (!parked && float(get_time_usec(started)) < child_deadline(15.0) * 1000000.0) {
             sup->tick()
             for (ev in read_events(sup.cfg.log)) {
                 if ((ev?["event"] ?? "") == "child" && (ev?["message"] ?? "") == "parked") {
@@ -1137,7 +1382,7 @@ def test_request_stop_uses_the_stop_file(t : T?) {
         sup->request_stop()
         var done = false
         let stop_started = ref_time_ticks()
-        while (!done && float(get_time_usec(stop_started)) < guard(15.0) * 1000000.0) {
+        while (!done && float(get_time_usec(stop_started)) < child_deadline(15.0) * 1000000.0) {
             done = sup->tick()
         }
         t |> success(done, "supervision ended after the stop request")
@@ -1154,7 +1399,7 @@ def test_request_stop_uses_the_stop_file(t : T?) {
     }
 }
 
-[test]
+[test(description = "--no-notifications is consumed by the watchdog and never forwarded to the child command, which still gets the arguments after --")]
 def headless_notification_flag_is_owned_by_watchdog(t : T?) {
     let resolved <- resolve_config(["--program", das_exe(), "--no-notifications", "--", "child-argument"], getcwd())
     t |> equal(resolved.error, "")
@@ -1164,7 +1409,7 @@ def headless_notification_flag_is_owned_by_watchdog(t : T?) {
     t |> equal(command[length(command) - 1], "child-argument")
 }
 
-[test]
+[test(description = "the parsed --no-notifications policy survives discovery and parse failures and a child-side --no-notifications cannot change it")]
 def headless_notification_flag_survives_configuration_errors(t : T?) {
     let root = make_temp(t, "watchdog-quiet-errors-")
     if (empty(root)) return

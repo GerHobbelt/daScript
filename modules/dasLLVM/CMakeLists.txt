@@ -186,6 +186,11 @@ if(NOT DAS_TOOLS_DISABLED)
                   modules/dasLLVM/tests/llvm_class_target_gates.das modules/dasLLVM/tests/llvm_gep_inbounds.das
                   modules/dasLLVM/tests/llvm_jit_baseline.das modules/dasLLVM/tests/llvm_jit_debug_info.das
                   modules/dasLLVM/tests/llvm_jit_global_lookup.das modules/dasLLVM/tests/llvm_jit_link.das
+                  modules/dasLLVM/tests/llvm_jit_ptr_diff_inline.das
+                  modules/dasLLVM/tests/llvm_jit_remarks.das
+                  modules/dasLLVM/tests/llvm_jit_pointer_aliasing.das
+                  modules/dasLLVM/tests/llvm_jit_const_container_param.das
+                  modules/dasLLVM/tests/llvm_jit_strict_aliasing.das
                   modules/dasLLVM/tests/llvm_jit_sanitize.das modules/dasLLVM/tests/llvm_layout_key.das
                   modules/dasLLVM/tests/llvm_second_context.das)
     das_lane_dastest_target(run_tests_llvm_tune COMMENT "Testing the llvm_tune framework"
@@ -201,7 +206,7 @@ if(NOT DAS_TOOLS_DISABLED)
         JIT_FILES modules/dasLLVM/tests/llvm_tune_profiles.das modules/dasLLVM/tests/llvm_tune_scope.das)
     das_lane_dastest_target(run_tests_llvm_exe COMMENT "Testing the standalone exe"
         JIT_FILES modules/dasLLVM/tests/llvm_exe_name_lookup.das modules/dasLLVM/tests/llvm_exe_native_paths.das
-                  modules/dasLLVM/tests/llvm_exe_optional_module.das
+                  modules/dasLLVM/tests/llvm_exe_optional_module.das modules/dasLLVM/tests/llvm_exe_panic_teardown.das
                   modules/dasLLVM/tests/llvm_exe_shared_addr.das modules/dasLLVM/tests/llvm_exe_split_lto.das
                   modules/dasLLVM/tests/llvm_exe_thread_collect.das modules/dasLLVM/tests/llvm_exe_thread_loop_collect.das modules/dasLLVM/tests/llvm_exe_threadlock.das)
 endif()

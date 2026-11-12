@@ -280,7 +280,7 @@ Companion documents carry separate concerns.
   `AnnotationArgumentList &`: `FunctionAnnotation`, `StructureAnnotation` and
   `EnumerationAnnotation` in `include/daScript/ast/ast.h` (repo root) hand the adapters in
   `src/builtin/module_builtin_ast_adapters.cpp` the declaration's own `arguments`, and
-  `include/daScript/builtin/ast_gen.inc` - regenerated from `ast.das` by
+  `src/builtin/ast_gen.inc` - regenerated from `ast.das` by
   `utils/internal/dasgen/gen_bind.das` - carries the same reference type.** Nothing fails when
   one side moves alone: an override compiles under either constness and the adapter resolves a
   hook by field name, so a C++ side back on `const` leaves daslang writing through a const
@@ -297,4 +297,4 @@ implementations describe the same option.
 
 ## 41. ast_boost
 
-- **C++ mirror pair**: `table_key_storage_base_type` / `peel_distinct` <-> `TypeDecl::getR2VType` and `TypeDecl::isTableKeyType` (`src/ast/ast_typedecl.cpp`), the key-node rule in `src/ast/ast_simulate.cpp`: a table key is stored and hashed as its base type under every distinct level, a handled key as its value type, and the JIT emitters (`modules/dasLLVM/daslib/llvm_jit.das`, `llvm_exe.das`, `llvm_jit_plan.das`) read the daslib twin. Nothing in the default suite fails when one side moves alone (the JIT lane needs `DAS_LLVM_DISABLED=OFF`); `tests/language/distinct_table_keys.das` under `-jit` is the check.
+- **C++ mirror pair**: `table_key_storage_base_type` / `peel_distinct` <-> `TypeDecl::getR2VType` and `TypeDecl::isTableKeyType` (`src/ast/ast_typedecl.cpp`), the key-node rule in `src/ast/ast_simulate.cpp`: a table key is stored and hashed as its base type under every distinct level, a handled key as its value type, and the JIT emitters (`modules/dasLLVM/daslib/llvm_jit.das`, `llvm_exe.das`, `llvm_jit_plan.das`) read the daslib twin. Nothing in the default suite fails when one side moves alone (the JIT lane needs `DAS_LLVM_DISABLED=OFF`); `tests/language/distinct.das` under `-jit` is the check.

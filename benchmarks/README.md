@@ -205,6 +205,12 @@ The `m3` lane (eager linq, no `_fold` splice) was dropped on 2026-05-23; the spl
 | `to_array_filter` | `_where + _select + to_array` - three-stage materialize |
 | `zip_dot_product` | `zip(a, b) + _select(_._0 * _._1) + sum` (Array/Decs only; zip is not relational, no SQL form) |
 
+## daslib/regex/
+
+| File | Description |
+|---|---|
+| `tree_patterns.das` | `daslib/regex` over the patterns the tree runs - the REVIEW gates, `review_gate`, `cpp_gen`, the hygiene tools and das2rst's name groups - each over a few KB of generated source-like text with the call its caller uses (`regex_foreach`, `regex_search`, per-line `regex_match`, `regex_replace`), plus the shared-prefix alternation under `*` and `(a*)*b` on a tiny input |
+
 ## micro/
 
 Standalone micro-benchmarks - self-contained (no `_common`), kept out of `sql/` so they don't interfere with the `results.md` table-building sweep. Used to validate a design choice with hand-coded "fake code" (the AST the macro would emit) before building the macro.
@@ -217,4 +223,6 @@ Standalone micro-benchmarks - self-contained (no `_common`), kept out of `sql/` 
 | `apply_vs_apply_imm.das` | `apply` (inline ref-local `let/var field &`) vs `apply_imm` (assume-aliased) over a struct field walk - both inline (no per-field invoke), but assume carries no per-field local so it is ~25% faster INTERP (54 vs 41 ns/op), identical JIT (2.0). vs the old per-field-invoke `apply` (113 ns/op) both are ~2x faster. Justifies keeping `apply_imm` as the struct-only hot path |
 | `serialize_apply.das` | `JV(struct)` serialization - regression guard for dropping the function-escaping `return` from `to_JV(struct)` so its `apply` block inlines instead of falling to the per-field invoke fallback. Inline 1161/579 ns/op (INTERP/JIT) vs invoke-fallback 2083/1424 = **1.79x / 2.46x faster, -2 allocs/op**. `to_XML(struct)` got the same rewrite (build-gated, not benched here) |
 | `bound_check_elision.das` | Array-index-heavy loops (dynamic `range(length)` r/w and sum, fixed-array const range) with the hot loops in plain functions. Neutral by default (checked path); re-run with `options bound_check_elision` to measure the interpreter bound-check elision pass. Interp-only (the pass targets the tree interpreter) |
+| `const_param_readonly.das` | What the JIT's `readonly` parameter attribute buys at a call site: a caller keeps a const array or struct live across repeated calls to a non-inlined callee taking it by const reference - `dot`, a `for`-iterating `sum`, a struct holding an array - each as a same-module `local` callee and a `cross` callee from the helper module, which `--jit-split-modules` puts in another partition |
+| `_const_param_callee.das` | Not a benchmark - the `cross` callees of `const_param_readonly.das`, in a module of their own so a split build calls them across a partition boundary |
 | `per_call_overhead.das` | Fixed costs paid per call or per loop entry rather than per element: a helper that makes a block (a `peek_data` string helper, a block-form table `get`), entering a `for` over a 4-element array and over a 4-entry table's keys, and comparing strings that share a long prefix |
