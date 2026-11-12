@@ -670,6 +670,9 @@ class Coop {
         coopmatConvert(c2f, c2)
         coopmatStore(c2f, o, 512, 16, 0)
         coopmatStore(c2, sh, 0, 8, 0)
+        var c0h : coopmatAcc_f16_16x16
+        coopmatConvert(c0h, c0)
+        coopmatStore(c0h, sh, 0, 8, 0)
         var a8t_ : coopmatA_s8_16x32
         var b8t_ : coopmatB_s8_32x16
         coopmatLoad(a8t_, a8, 0u, 32, 0)
@@ -711,7 +714,8 @@ def cm2_pick(r, c : uint; v, o : float) : float => max(v, o)
 
 //! the workgroup-scope tiles over four warps: a 64x64 f16 GEMM through the transposed B view, the
 //! per-element, copy, scale, clamp, add, sub, Hadamard and reduce forms, the f16 accumulator, the
-//! accumulator-to-A convert feeding a second product, a filled B tile, the pad-clamped store
+//! accumulator width converts both ways, the accumulator-to-A convert feeding a second product, a
+//! filled B tile, the pad-clamped store
 class Cm2 {
     @ssbo @binding = 0 a : array<float16>    //! A 64x64 row-major: (r, k) at r * 64 + k
     @ssbo @binding = 1 bt : array<float16>   //! B transposed: (n, k) at n * 64 + k
@@ -721,6 +725,8 @@ class Cm2 {
     @ssbo @binding = 5 e : array<float>      //! P B, P the worked product as an f16 A tile
     @ssbo @binding = 6 rs : array<float>     //! P x ones: the row sums of P broadcast
     @ssbo @binding = 7 t : array<float>      //! ((c + cc) - cc) x itself
+    @ssbo @binding = 8 narrowed : array<float16>   //! the worked product narrowed to an f16 accumulator
+    @ssbo @binding = 9 widened : array<float>      //! the f16-accumulated product widened to an f32 accumulator
 
     [cuda_kernel(name="cm2_cuda", local_size_x = 128), marker(no_coverage)]
     def cm2 {
@@ -745,12 +751,18 @@ class Cm2 {
         var acc16 : coopmatWgAcc_f16_64x64
         acc16 = coopmatMulAdd(at, btile, acc16)   // nolint:STYLE011 - MulAdd seeds from its own zero-filled tile
         coopmatStoreTensor(acc16, o2, 0u, tl, 0u, 64u, 0u, 64u)
+        var wide : coopmatWgAcc_f32_64x64
+        coopmatConvert(wide, acc16)
+        coopmatStoreTensor(wide, widened, 0u, tl, 0u, 64u, 0u, 64u)
         coopmatPerElement(acc, acc, @@cm2_bias, 1.0)
         var cc : coopmatWgAcc_f32_64x64
         coopmatCopy(cc, acc)
         coopmatScale(cc, 2.0)
         coopmatPerElement(acc, acc, @@cm2_pick, cc)
         coopmatClamp(acc, -100.0, 100.0)
+        var narrow : coopmatWgAcc_f16_64x64
+        coopmatConvert(narrow, acc)
+        coopmatStoreTensor(narrow, narrowed, 0u, tl, 0u, 64u, 0u, 64u)
         var tt : coopmatWgAcc_f32_64x64
         coopmatAdd(tt, acc, cc)
         coopmatSub(tt, tt, cc)
@@ -1153,8 +1165,10 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "call.unpackHalf2x16",
         "call.coopmatAdd.wg.f32",
         "call.coopmatClamp.wg.f32",
+        "call.coopmatConvert.wg.f16.f32",
         "call.coopmatConvert.wg.f32.A",
         "call.coopmatConvert.wg.f32.A.warp",
+        "call.coopmatConvert.wg.f32.f16",
         "call.coopmatCopy.wg",
         "call.coopmatFill.wg.ones",
         "call.coopmatFill.wg.shared",
@@ -1202,6 +1216,7 @@ def public declared_cuda_census : table<string> {   // nolint:STYLE038 - one fla
         "stmt.var.wg_view",
         "ufn.param.hidden_shared_scalar",
         "call.coopmatConvert.f16.f32",
+        "call.coopmatConvert.f32.f16",
         "call.coopmatLoad.A.f16.col",
         "call.coopmatLoad.A.f16.row",
         "call.coopmatLoad.A.s8.col",
