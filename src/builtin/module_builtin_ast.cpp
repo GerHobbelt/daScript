@@ -14,7 +14,7 @@
 #include "daScript/ast/ast_policy_types.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
-#include "../ast/ast_generate.h"
+#include "daScript/ast/ast_generate.h"
 #include "daScript/ast/ast_simulate.h"
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/misc/das_common.h"
@@ -699,11 +699,6 @@ namespace das {
         return context->allocateString(func->getMangledName(),at);
     }
 
-    char * get_aot_hash_comment_fn ( const Function * func, Context * context, LineInfoArg * at ) {
-        if ( !func ) context->throw_error_at(at,"expecting function");
-        return context->allocateString(getAotHashComment(func),at);
-    }
-
     char * get_mangled_name_t ( TypeDecl * typ, Context * context, LineInfoArg * at ) {
         if ( !typ ) context->throw_error_at(at,"expecting function");
         return context->allocateString(typ->getMangledName(),at);
@@ -1242,12 +1237,6 @@ namespace das {
         return program->getInitSemanticHashWithDep(semH);
     }
 
-    uint64_t getFunctionHashById(Function *fun, int id, void * pctx, Context * , LineInfoArg * ) {
-        auto fn = ((Context*)pctx)->getFunction(id);
-        DAS_ASSERT(fn->mangledName == fun->getMangledName());
-        return getFunctionHash(fun, fn->code, ((Context*)pctx));
-    }
-
     bool modAotRequire(Module *mod, StringBuilderWriter *ss, Context * , LineInfoArg * ) {
         return mod->aotRequire(*ss) != ModuleAotType::no_aot;
     }
@@ -1291,6 +1280,14 @@ namespace das {
         return var && symbolStateProgram(program, "is_used", context, at)->isUsed(var);
     }
 
+    bool ast_is_typedef_used ( const Program * program, const Module * mod, Context * context, LineInfoArg * at ) {
+        return mod && symbolStateProgram(program, "is_typedef_used", context, at)->isTypedefUsed(mod);
+    }
+
+    bool ast_is_typedef_used_sp ( smart_ptr_raw<Program> program, const Module * mod, Context * context, LineInfoArg * at ) {
+        return ast_is_typedef_used(program.get(), mod, context, at);
+    }
+
     int32_t ast_function_index ( const Program * program, const Function * fn, Context * context, LineInfoArg * at ) {
         return fn ? symbolStateProgram(program, "function_index", context, at)->indexOf(fn) : -1;
     }
@@ -1313,6 +1310,33 @@ namespace das {
 
     int32_t ast_variable_index_sp ( smart_ptr_raw<Program> program, const Variable * var, Context * context, LineInfoArg * at ) {
         return ast_variable_index(program.get(), var, context, at);
+    }
+
+    uint64_t ast_function_hash ( const Program * program, const Function * fn, Context * context, LineInfoArg * at ) {
+        return fn ? symbolStateProgram(program, "function_hash", context, at)->hashOf(fn) : 0;
+    }
+
+    uint64_t ast_function_aot_hash ( Program * program, const Function * fn, Context * context, LineInfoArg * at ) {
+        if ( !fn ) context->throw_error_at(at, "get_function_aot_hash: expecting function");
+        symbolStateProgram(program, "get_function_aot_hash", context, at);
+        return getFunctionAotHash(program, fn);
+    }
+
+    char * ast_aot_hash_comment ( const Program * program, const Function * fn, Context * context, LineInfoArg * at ) {
+        if ( !fn ) context->throw_error_at(at, "get_aot_hash_comment: expecting function");
+        return context->allocateString(getAotHashComment(symbolStateProgram(program, "get_aot_hash_comment", context, at), fn), at);
+    }
+
+    uint64_t ast_function_hash_sp ( smart_ptr_raw<Program> program, const Function * fn, Context * context, LineInfoArg * at ) {
+        return ast_function_hash(program.get(), fn, context, at);
+    }
+
+    uint64_t ast_function_aot_hash_sp ( smart_ptr_raw<Program> program, const Function * fn, Context * context, LineInfoArg * at ) {
+        return ast_function_aot_hash(program.get(), fn, context, at);
+    }
+
+    char * ast_aot_hash_comment_sp ( smart_ptr_raw<Program> program, const Function * fn, Context * context, LineInfoArg * at ) {
+        return ast_aot_hash_comment(program.get(), fn, context, at);
     }
 
     bool ast_is_jit_selected ( const Program * program, const Function * fn, Context * context, LineInfoArg * at ) {
@@ -1658,6 +1682,41 @@ namespace das {
     }
 #endif
 
+    void ast_simulate ( const smart_ptr<Program> & program,
+            const TBlock<void,bool,smart_ptr_raw<Context>,string> & block, Context * context, LineInfoArg * lineinfo ) {
+        TextWriter issues;
+        auto ctx = get_context(program->getContextStackSize());
+        ctx->addRef();
+        bool failed = !program->simulate(*ctx, issues);
+        if ( failed ) {
+            for ( auto & err : program->errors ) {
+                issues << reportError(err.at, err.what, err.extra, err.fixme, err.cerr );
+            }
+            string istr = issues.str();
+            das_invoke<void>::invoke<bool,smart_ptr_raw<Context>,const string &>(context,lineinfo,block,false,nullptr,istr);
+        } else {
+            das_invoke<void>::invoke<bool,smart_ptr_raw<Context>,const string &>(context,lineinfo,block,true,ctx,"");
+        }
+        ctx->delRef();
+    }
+
+#if !DAS_NO_FILEIO
+
+    bool ast_set_file_source ( smart_ptr_raw<FileAccess> access, char * fname, char * str, Context * context, LineInfoArg * at ) {
+        if ( !fname ) context->throw_error_at(at, "expecting file name");
+        const char * safeStr = str ? str : "";
+        uint32_t str_len = stringLength(*context, safeStr);
+        auto fileInfo = make_unique<TextFileInfo>(safeStr, str_len, false);
+        return access->setFileInfo(fname, das::move(fileInfo)) != nullptr;
+    }
+
+#else
+    bool ast_set_file_source ( smart_ptr_raw<FileAccess>, char *, char *, Context * context, LineInfoArg * at ) {
+        context->throw_error_at(at, "not supported with DAS_NO_FILEIO");
+        return false;
+    }
+#endif
+
     // src/ast/ARCHITECTURE.md#require-after-walk
     void rtti_builtin_require_module_now ( char * name, smart_ptr<FileAccess> access, const CodeOfPolicies & cop,
             const TBlock<void,Module *,const string> & block, Context * context, LineInfoArg * at ) {
@@ -1718,6 +1777,38 @@ namespace das {
         addExtern<DAS_BIND_FUN(rtti_builtin_compile_file)>(*this, lib, "compile_file",
             SideEffects::modifyExternal, "rtti_builtin_compile_file")
                 ->args({"module_name","fileAccess","moduleGroup","codeOfPolicies","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_simulate)>(*this, lib, "simulate",
+            SideEffects::modifyExternal, "ast_simulate")
+                ->args({"program","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_create_serializer)>(*this, lib, "create_ast_serializer",
+            SideEffects::modifyExternal, "ast_create_serializer");
+        addExtern<DAS_BIND_FUN(ast_create_deserializer)>(*this, lib, "create_ast_deserializer",
+            SideEffects::modifyExternal, "ast_create_deserializer")
+                ->args({"data"});
+        addExtern<DAS_BIND_FUN(ast_delete_serializer)>(*this, lib, "delete_ast_serializer",
+            SideEffects::modifyExternal, "ast_delete_serializer")
+                ->args({"serializer"});
+        addExtern<DAS_BIND_FUN(ast_serializer_serialize_program)>(*this, lib, "serialize_program",
+            SideEffects::modifyExternal, "ast_serializer_serialize_program")
+                ->args({"serializer","program"});
+        addExtern<DAS_BIND_FUN(ast_serializer_deserialize_program)>(*this, lib, "deserialize_program",
+            SideEffects::modifyExternal, "ast_serializer_deserialize_program")
+                ->args({"serializer","libGroup","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_serializer_deserialize_program_ex)>(*this, lib, "deserialize_program",
+            SideEffects::modifyExternal, "ast_serializer_deserialize_program_ex")
+                ->args({"serializer","access","libGroup","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_serializer_get_data)>(*this, lib, "ast_serializer_get_data",
+            SideEffects::modifyExternal, "ast_serializer_get_data")
+                ->args({"serializer","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_serializer_finalize_usec)>(*this, lib, "ast_serializer_finalize_usec",
+            SideEffects::none, "ast_serializer_finalize_usec")
+                ->args({"serializer"});
+        addExtern<DAS_BIND_FUN(ast_serializer_setup_usec)>(*this, lib, "ast_serializer_setup_usec",
+            SideEffects::none, "ast_serializer_setup_usec")
+                ->args({"serializer"});
+        addExtern<DAS_BIND_FUN(ast_set_file_source)>(*this, lib, "set_file_source",
+            SideEffects::modifyExternal, "ast_set_file_source")
+                ->args({"access","fileName","text","context","line"});
         addExtern<DAS_BIND_FUN(rtti_builtin_module_cache_path)>(
             *this, lib, "module_cache_path", SideEffects::accessExternal,
             "rtti_builtin_module_cache_path")
@@ -2160,12 +2251,6 @@ namespace das {
             SideEffects::modifyExternal, "addModuleOption")
                 ->args({"module","option","type","context","at"});
         // hash
-        addExtern<DAS_BIND_FUN(getFunctionAotHash)>(*this, lib,  "get_function_aot_hash",
-            SideEffects::none, "getFunctionAotHash")
-                ->args({"fun"});
-        addExtern<DAS_BIND_FUN(get_aot_hash_comment_fn)>(*this, lib,  "get_aot_hash_comment",
-            SideEffects::none, "get_aot_hash_comment_fn")
-                ->args({"fun","context","line"})->setTempStringResult();
         // infer
         addExtern<DAS_BIND_FUN(inferGenericTypeEx)>(*this, lib,  "infer_generic_type",
             SideEffects::none, "inferGenericTypeEx")
@@ -2235,9 +2320,6 @@ namespace das {
         addExtern<DAS_BIND_FUN(getInitSemanticHashWithDep)>(*this, lib,  "getInitSemanticHashWithDep",
                                                           SideEffects::none, "getInitSemanticHashWithDep")
             ->args({"program","init"});
-        addExtern<DAS_BIND_FUN(getFunctionHashById)>(*this, lib,  "get_function_hash_by_id",
-                                                          SideEffects::modifyExternal, "getFunctionHashById")
-            ->args({    "fun", "id", "pctx", "context", "at"});
         addExtern<DAS_BIND_FUN(modAotRequire)>(*this, lib,  "aot_require",
                                                           SideEffects::modifyExternal, "modAotRequire")
             ->args({"mod", "ss", "context", "at"});
@@ -2337,6 +2419,30 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_variable_index_sp)>(*this, lib,  "variable_index",
             SideEffects::accessExternal, "ast_variable_index_sp")
                 ->args({"program","variable","context","at"});
+        addExtern<DAS_BIND_FUN(ast_is_typedef_used)>(*this, lib,  "is_typedef_used",
+            SideEffects::accessExternal, "ast_is_typedef_used")
+                ->args({"program","module","context","at"});
+        addExtern<DAS_BIND_FUN(ast_is_typedef_used_sp)>(*this, lib,  "is_typedef_used",
+            SideEffects::accessExternal, "ast_is_typedef_used_sp")
+                ->args({"program","module","context","at"});
+        addExtern<DAS_BIND_FUN(ast_function_hash)>(*this, lib,  "function_hash",
+            SideEffects::accessExternal, "ast_function_hash")
+                ->args({"program","function","context","at"});
+        addExtern<DAS_BIND_FUN(ast_function_hash_sp)>(*this, lib,  "function_hash",
+            SideEffects::accessExternal, "ast_function_hash_sp")
+                ->args({"program","function","context","at"});
+        addExtern<DAS_BIND_FUN(ast_function_aot_hash)>(*this, lib,  "get_function_aot_hash",
+            SideEffects::modifyExternal, "ast_function_aot_hash")
+                ->args({"program","function","context","at"});
+        addExtern<DAS_BIND_FUN(ast_function_aot_hash_sp)>(*this, lib,  "get_function_aot_hash",
+            SideEffects::modifyExternal, "ast_function_aot_hash_sp")
+                ->args({"program","function","context","at"});
+        addExtern<DAS_BIND_FUN(ast_aot_hash_comment)>(*this, lib,  "get_aot_hash_comment",
+            SideEffects::accessExternal, "ast_aot_hash_comment")
+                ->args({"program","function","context","at"})->setTempStringResult();
+        addExtern<DAS_BIND_FUN(ast_aot_hash_comment_sp)>(*this, lib,  "get_aot_hash_comment",
+            SideEffects::accessExternal, "ast_aot_hash_comment_sp")
+                ->args({"program","function","context","at"})->setTempStringResult();
         addExtern<DAS_BIND_FUN(ast_is_jit_selected)>(*this, lib,  "is_jit_selected",
             SideEffects::accessExternal, "ast_is_jit_selected")
                 ->args({"program","function","context","at"});

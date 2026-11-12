@@ -1,14 +1,14 @@
 #include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
-#include "ast_generate.h"
+#include "daScript/ast/ast_generate.h"
 #include "ast_infer_type.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/das_qsort_r.h"
 
 namespace das {
 
-    // src/ast/ARCHITECTURE.md#instance-type-size
+    // src/ast/ARCHITECTURE_INFER.md#instance-type-size
     static constexpr uint32_t instanceArgumentTypeNodeLimit = 4096;
 
     static bool argumentTypesFitInstance ( const vector<TypeDeclPtr> & types ) {
@@ -265,7 +265,10 @@ namespace das {
             }
             // match auto argument
             if (argType->isAuto()) {
-                return TypeDecl::inferGenericType(argType, passType, true, true, options) != nullptr;
+                if (!TypeDecl::inferGenericType(argType, passType, true, true, options)) {
+                    return false;
+                }
+                return !(argType->isRef() && !argType->constant && passType->constant);
             }
         }
         // match inferable block
@@ -2129,8 +2132,9 @@ namespace das {
                         reportAstChanged();
                     } else if (aliasT->isStructure()) {
                         if (expr->arguments.size() == 0) {
-                            expr->name = thisModule->isVisibleDirectly(aliasT->structType->module)
-                                ? aliasT->structType->getMangledName() : aliasT->structType->name;
+                            if (thisModule->isVisibleDirectly(aliasT->structType->module)) {
+                                expr->name = aliasT->structType->getMangledName();
+                            }
                             bool isPrivate = aliasT->structType->privateStructure;
                             if (isPrivate && aliasT->structType->module != thisModule) {
                                 error("can't access private structure " + aliasT->structType->name, "", "",

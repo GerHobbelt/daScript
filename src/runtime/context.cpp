@@ -1,6 +1,6 @@
 #include "daScript/simulate/simulate.h"
 #include "daScript/ast/ast.h"
-#include "../misc/fpe.h"
+#include "daScript/misc/fpe.h"
 
 #include <stdarg.h>
 #include <thread>
@@ -1062,6 +1062,7 @@ namespace das
             });
             if ( any ) return;
         }
+        if ( reason && strcmp(reason, "exception")==0 ) return;
         os_debug_break();
     }
 

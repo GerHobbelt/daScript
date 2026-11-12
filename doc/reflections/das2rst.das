@@ -432,14 +432,14 @@ def document_module_dasllama(_root : string) {  // nolint:STYLE038 — flat doc-
 // modules a TtsModel field names are engine detail, so their types print plain.
 def document_module_dasllama_tts(_root : string) {
     for (engine in ["dasllama_styletts2", "dasllama_kitten", "dasllama_kokoro", "dasllama_pocket", "dasllama_g2p", "dasllama_postag",
-                    "dasllama_g2p_ru", "dasllama_textnorm_ru", "dasllama_textnorm_ru_nouns", "dasllama_g2p_pack", "dasllama_textscan"]) {
+                    "dasllama_g2p_ru", "dasllama_g2p_ru_stress", "dasllama_textnorm_ru", "dasllama_textnorm_ru_nouns", "dasllama_g2p_pack", "dasllama_textscan"]) {
         mark_module_pageless(engine)
     }
     var mod = [find_module("dasllama_tts"), find_module("dasllama_tts_types")]
     var groups <- array<DocGroup>(
-        group_by_regex("Loading and capabilities", mod, %regex~(load_tts_model|tts_finish_styletts2|g2p_pack_path|caps|tts_voice_lang|tts_needs_packs|tts_pack_names|tts_has_phonemes|finalize)$%%),
+        group_by_regex("Loading and capabilities", mod, %regex~(load_tts_model|tts_finish_styletts2|g2p_pack_path|tts_ru_stress_model_path|caps|tts_voice_lang|tts_needs_packs|tts_pack_names|tts_has_phonemes|tts_front_end_only|finalize)$%%),
         group_by_regex("Voices", mod, %regex~(tts_register_voice|tts_prepare_voice_prompt|tts_voice_prompt_valid|tts_register_voice_prompt)$%%),
-        group_by_regex("Text front end", mod, %regex~(tts_normalize|tts_phonemize|tts_chunks)$%%),
+        group_by_regex("Text front end", mod, %regex~(tts_normalize|tts_mark_stress|tts_phonemize|tts_chunks)$%%),
         group_by_regex("Synthesis", mod, %regex~(synthesize|synthesize_stream|tts_release_scratch|tts_set_chunk_chars)$%%),
         group_by_regex("The served lane", mod, %regex~(set_tts_q8|reset_tts_q8|tts_serves_q8)$%%),
         group_by_regex("GPU seats", mod, %regex~(tts_seats|tts_seat_index|tts_seat_call|tts_seat_served|tts_seat_stats|tts_seat_names)$%%),
@@ -485,8 +485,8 @@ def document_module_rtti(_root : string) {
         group_by_regex("Program access", mod, %regex~(program_for_each_module|program_for_each_registered_module|get_this_module|get_module|has_module|module_group_for_each_member)$%%),
         group_by_regex("Module access", mod, %regex~(module_for_each_structure|module_for_each_enumeration|module_for_each_function|module_for_each_generic|module_for_each_global|module_for_each_annotation|module_for_each_dependency)$%%),
         group_by_regex("Annotation access", mod, %regex~(get_annotation_argument_value|add_annotation_argument|get_annotation|get_annotation_argument|resolve_annotation|each_annotation|each_annotation_argument)$%%),
-        group_by_regex("Compilation and simulation", mod, %regex~(compile|compile_file|for_each_expected_error|for_each_require_declaration|simulate|create_ast_serializer|create_ast_deserializer|delete_ast_serializer|serialize_program|deserialize_program|ast_serializer_get_data|ast_serializer_finalize_usec|ast_serializer_setup_usec)$%%),
-        group_by_regex("File access", mod, %regex~(make_file_access|set_file_source|add_file_access_root|add_extra_module)$%%),
+        group_by_regex("Compilation and simulation", mod, %regex~(compile|compile_file|for_each_expected_error|for_each_require_declaration)$%%),
+        group_by_regex("File access", mod, %regex~(make_file_access|add_file_access_root|add_extra_module)$%%),
         group_by_regex("Structure access", mod, %regex~(rtti_builtin_structure_for_each_annotation|basic_struct_for_each_field|structure_for_each_annotation|basic_struct_for_each_parent)$%%),
         group_by_regex("Data walking and printing", mod, %regex~(sprint_data|sprint_json_at|sscan_json_at|describe|get_mangled_name)$%%),
         group_by_regex("Function and mangled name hash", mod, %regex~(get_function_by_mangled_name_hash|get_function_mangled_name_hash|get_function_address)$%%),
@@ -504,7 +504,8 @@ def document_module_rtti(_root : string) {
 def document_module_ast(_root : string) {
     var mod = [get_module("ast_core"), find_module("ast")]
     var groups <- array<DocGroup>(
-        group_by_regex("Compilation and file access", mod, %regex~(compile|compile_file|module_cache_path|parse_file|parse_file_no_prerequisites|make_file_access|require_module_now)$%%),
+        group_by_regex("Compilation and file access", mod, %regex~(compile|compile_file|module_cache_path|parse_file|parse_file_no_prerequisites|make_file_access|require_module_now|simulate|set_file_source)$%%),
+        group_by_regex("AST serialization", mod, %regex~(create_ast_serializer|create_ast_deserializer|delete_ast_serializer|serialize_program|deserialize_program|ast_serializer_get_data|ast_serializer_finalize_usec|ast_serializer_setup_usec)$%%),
         group_by_regex("Building programs from AST nodes", mod, %regex~(make_program|make_module|make_main_module)$%%),
         group_by_regex("Call generation", mod, %regex~(make_call)$%%),
         group_by_regex("Visitor pattern", mod, %regex~visit.*%%),
@@ -512,7 +513,7 @@ def document_module_ast(_root : string) {
         group_by_regex("Adapter generation", mod, %regex~make_.*%%),
         group_by_regex("Adapter application", mod, %regex~(add_.*_(annotation|macro)|add_new_comment_reader|add_comment_reader|add_module_option)%%),
         group_by_regex("Adding objects to objects", mod, %regex~add_.*%%),
-        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|compiling_module|has_macro_context|find_macro_context|is_used|function_index|variable_index|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
+        group_by_regex("Program and module access", mod, %regex~(this_program|this_module|compiling_program|compiling_module|has_macro_context|find_macro_context|is_used|is_typedef_used|function_index|variable_index|function_hash|is_jit_selected|set_jit_selected|clear_jit_selection)$%%),
         group_by_regex("Textual descriptions of the objects", mod, %regex~(describe.*|das_to_string)%%),
         group_by_regex("Searching", mod, %regex~find.*%%),
         group_by_regex("Iterating", mod, %regex~(for_each.*|.*_foreach)%%),

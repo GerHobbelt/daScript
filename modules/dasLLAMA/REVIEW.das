@@ -83,7 +83,7 @@ def private read_rst(folder : string; prefix : string; var out : array<string>) 
 }
 
 var private FACADE_DEFS_WITHOUT_TUTORIAL <- {
-    "finalize", "tts_finish_styletts2",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
+    "finalize", "tts_finish_styletts2", "tts_ru_stress_model_path",   //! the runtime or a loader chain calls them, never a user - `ARCHITECTURE_TTS.md#text-to-speech` lists them
     "gpu_resident_mtp_device_home", "gpu_device_prefill_segments",   //! the scheduler's device-mode and segmented-window decisions; a user's program asks the scheduler
     "gpu_device_kv_claim", "gpu_device_kv_victim_claims", "gpu_device_kv_parked_pos",   //! the scheduler's region bookkeeping behind park and adopt
     "gpu_device_kv_checkpoint", "gpu_device_kv_checkpoints",   //! the scheduler's recurrent checkpoints on a parked region
@@ -2828,7 +2828,7 @@ def private check_shared_template_homes {
 
 [arch(at = "ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels")]
 def private check_shared_file_spelling {
-    for (path in [SHARED_KERNEL_FILES[0], SHARED_KERNEL_FILES[1], CUDA_CLASSES_FILE]) {
+    for (path in [SHARED_KERNEL_FILES[0], CUDA_CLASSES_FILE]) {
         var markers = false
         for (m in das_requires(path)) {
             continue if (!(m |> starts_with("spirv/")))

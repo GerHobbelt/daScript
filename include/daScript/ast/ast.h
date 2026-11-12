@@ -8,6 +8,7 @@
 #include "daScript/misc/rangetype.h"
 #include "daScript/simulate/data_walker.h"
 #include "daScript/simulate/debug_info.h"
+#include "daScript/ast/ast_file_access.h"
 #include "daScript/simulate/code_of_policies.h"
 #include "daScript/ast/ast_serialize_macro.h"
 #include "daScript/ast/compilation_errors.h"
@@ -72,8 +73,8 @@ namespace das
     typedef AnnotationDeclaration * AnnotationDeclarationPtr;
 
     enum class LogicAnnotationOp { And, Or, Xor, Not };
-    DAS_API AnnotationPtr newLogicAnnotation ( LogicAnnotationOp op );
-    DAS_API AnnotationPtr newLogicAnnotation ( LogicAnnotationOp op,
+    DAS_CC_API AnnotationPtr newLogicAnnotation ( LogicAnnotationOp op );
+    DAS_CC_API AnnotationPtr newLogicAnnotation ( LogicAnnotationOp op,
         const AnnotationDeclarationPtr & arg0, const AnnotationDeclarationPtr & arg1 );
 
 
@@ -212,6 +213,7 @@ namespace das
         bool isCompatibleCast ( const Structure & castS ) const;
         const FieldDeclaration * findField ( const string & name ) const;
         Function * findMethodFunction ( const string & name ) const;
+        bool isSealedMethod ( const string & name ) const;
         const Structure * findFieldParent ( const string & name ) const;
         FieldDeclarationRef findFieldRef ( const string & name ) const;
         int getSizeOf() const;
@@ -538,10 +540,11 @@ namespace das
         virtual SimNode * simulateNullCoalescing ( Context &, const LineInfo &, SimNode *, SimNode * ) const { return nullptr; }
         virtual SimNode * simulateGetNew ( Context &, const LineInfo & ) const { return nullptr; }
         virtual SimNode * simulateGetAt ( Context &, const LineInfo &, const TypeDeclPtr &,
-                                         ExpressionPtr, ExpressionPtr, uint32_t ) const { return nullptr; }
+                                         SimNode *, SimNode *, uint32_t ) const { return nullptr; }
         virtual SimNode * simulateGetAtR2V ( Context &, const LineInfo &, const TypeDeclPtr &,
-                                            ExpressionPtr, ExpressionPtr, uint32_t ) const { return nullptr; }
-        virtual SimNode * simulateGetIterator ( Context &, const LineInfo &, ExpressionPtr ) const { return nullptr; }
+                                            SimNode *, SimNode *, uint32_t ) const { return nullptr; }
+        virtual SimNode * simulateGetIterator ( Context &, const LineInfo &, SimNode * ) const { return nullptr; }
+        virtual bool constIndexLayout ( uint32_t &, uint32_t & ) const { return false; }
         // data walker
         virtual void walk ( DataWalker &, void * ) { }
         // familiar patterns
@@ -976,6 +979,7 @@ namespace das
                 bool    mayQueueTempString : 1;      // executing the BODY may hit a temp-string queue site (builder or wrappable call, transitively) - a caller must not hold a parked temp across a call to this
                 bool    needCallerStackFrame : 1;    // may reach a collect point - its caller must keep a real stack frame, so carriers are denied fastcall (closure: ast_unused.cpp)
                 bool    nttp : 1;                    // extern bound via addExternInline - per-function NTTP interpreter node, callee eligible to inline into the call site
+                bool    unsafeGenerator : 1;         // src/ast/ARCHITECTURE_INFER.md#generator-unsafe-block
             };
             uint32_t moreFlags2 = 0;
         };
@@ -1002,8 +1006,6 @@ namespace das
 
         vector<InferHistory> inferStack;
         FunctionPtr fromGeneric = nullptr;
-        uint64_t hash = 0;
-        uint64_t aotHash = 0;
 
         int32_t optimizationRound = 0;
         bool isFullyInferred = false;
@@ -1013,9 +1015,9 @@ namespace das
 
     DAS_API uint64_t getFunctionHash ( Function * fun, SimNode * node, Context * context );
 
-    DAS_API uint64_t getFunctionAotHash ( Function * fun );
-    DAS_API string getAotHashComment ( const Function * fun );
-    uint64_t getVariableListAotHash ( const vector<const Variable *> & globs, uint64_t initHash );
+    DAS_CC_API uint64_t getFunctionAotHash ( Program * program, const Function * fun );
+    DAS_CC_API string getAotHashComment ( const Program * program, const Function * fun );
+    uint64_t getVariableListAotHash ( const Program * program, const vector<const Variable *> & globs, uint64_t initHash );
 
     class DAS_API BuiltInFunction : public Function {
     public:
@@ -1586,6 +1588,20 @@ namespace das
 
     typedef function<void (const TypeDeclPtr & argType, const TypeDeclPtr & passType)> UpdateAliasMapCallback;
 
+    // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
+    struct FunctionSymbolState {
+        uint64_t    hash = 0;
+        uint64_t    aotHash = 0;
+        int32_t     index = -1;
+        bool        used = false;
+        bool        jitSelected = false;
+    };
+
+    struct VariableSymbolState {
+        int32_t     index = -1;
+        bool        used = false;
+    };
+
     class DAS_API Program : public ptr_ref_count {
     public:
         Program();
@@ -1702,24 +1718,27 @@ namespace das
         int                         totalFunctions = 0;
         int                         totalVariables = 0;
         // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
-        das_hash_set<const Function *>          usedFunctions;
-        das_hash_set<const Variable *>          usedVariables;
-        das_hash_map<const Function *, int32_t> functionIndices;
-        das_hash_map<const Variable *, int32_t> variableIndices;
-        __forceinline bool isUsed ( const Function * fn ) const { return usedFunctions.find(fn) != usedFunctions.end(); }
-        __forceinline bool isUsed ( const Variable * var ) const { return usedVariables.find(var) != usedVariables.end(); }
-        __forceinline void setUsed ( const Function * fn, bool used ) { if ( used ) usedFunctions.insert(fn); else usedFunctions.erase(fn); }
-        __forceinline void setUsed ( const Variable * var, bool used ) { if ( used ) usedVariables.insert(var); else usedVariables.erase(var); }
-        __forceinline int32_t indexOf ( const Function * fn ) const { auto it = functionIndices.find(fn); return it != functionIndices.end() ? it->second : -1; }
-        __forceinline int32_t indexOf ( const Variable * var ) const { auto it = variableIndices.find(var); return it != variableIndices.end() ? it->second : -1; }
-        __forceinline void setIndex ( const Function * fn, int32_t index ) { functionIndices[fn] = index; }
-        __forceinline void setIndex ( const Variable * var, int32_t index ) { variableIndices[var] = index; }
+        das_hash_map<const Function *, FunctionSymbolState> functionStates;
+        das_hash_map<const Variable *, VariableSymbolState> variableStates;
+        __forceinline const FunctionSymbolState * stateOf ( const Function * fn ) const { auto it = functionStates.find(fn); return it != functionStates.end() ? &it->second : nullptr; }
+        __forceinline const VariableSymbolState * stateOf ( const Variable * var ) const { auto it = variableStates.find(var); return it != variableStates.end() ? &it->second : nullptr; }
+        __forceinline bool isUsed ( const Function * fn ) const { auto st = stateOf(fn); return st && st->used; }
+        __forceinline bool isUsed ( const Variable * var ) const { auto st = stateOf(var); return st && st->used; }
+        __forceinline void setUsed ( const Function * fn, bool used ) { if ( used || stateOf(fn) ) functionStates[fn].used = used; }
+        __forceinline void setUsed ( const Variable * var, bool used ) { if ( used || stateOf(var) ) variableStates[var].used = used; }
+        __forceinline int32_t indexOf ( const Function * fn ) const { auto st = stateOf(fn); return st ? st->index : -1; }
+        __forceinline int32_t indexOf ( const Variable * var ) const { auto st = stateOf(var); return st ? st->index : -1; }
+        __forceinline void setIndex ( const Function * fn, int32_t index ) { functionStates[fn].index = index; }
+        __forceinline void setIndex ( const Variable * var, int32_t index ) { variableStates[var].index = index; }
+        __forceinline uint64_t hashOf ( const Function * fn ) const { auto st = stateOf(fn); return st ? st->hash : 0; }
+        __forceinline void setHash ( const Function * fn, uint64_t hash ) { functionStates[fn].hash = hash; }
+        __forceinline bool isJitSelected ( const Function * fn ) const { auto st = stateOf(fn); return st && st->jitSelected; }
+        __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected || stateOf(fn) ) functionStates[fn].jitSelected = selected; }
+        void clearJitSelection ();
+        void clearIndices ();
+        void hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex );
         das_hash_map<const Function *, AstFuncLookup> functionLookups;
         AstFuncLookup & functionLookup ( const Function * fn );
-        das_hash_set<const Function *>          jitSelected;
-        __forceinline bool isJitSelected ( const Function * fn ) const { return jitSelected.find(fn) != jitSelected.end(); }
-        __forceinline void setJitSelected ( const Function * fn, bool selected ) { if ( selected ) jitSelected.insert(fn); else jitSelected.erase(fn); }
-        __forceinline void clearJitSelection () { jitSelected.clear(); }
         int                         newLambdaIndex = 1;
         int                         inferPassesUsed = 0;   // sum of inferTypesDirty inner-loop pass counts across all inferTypes calls (incl. restartInfer legs) for this module; reset by parseDaScript once per module-compile; used by per-module compile-time log
         vector<Error>               errors;
@@ -1748,6 +1767,8 @@ namespace das
         das_map<CompilationError,int>   expectErrors;
         AnnotationArgumentList      options;
         CodeOfPolicies              policies;
+        das_hash_set<const Module *>    usedTypedefModules;     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
+        __forceinline bool isTypedefUsed ( const Module * mod ) const { return usedTypedefModules.find(mod) != usedTypedefModules.end(); }
         vector<tuple<Module *,string,string,bool,LineInfo>> allRequireDecl;
         das_hash_map<uint64_t,TypeDecl *> astTypeInfo;
         // compile-time inputs: (path, byte size, content hash, is source).
@@ -1797,6 +1818,8 @@ namespace das
         ModuleCacheStream stream = ModuleCacheStream() );
     DAS_CC_API ProgramPtr compileDaScriptSerialize ( const string & fileName, const FileAccessPtr & access,
         TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies policies = CodeOfPolicies() );
+    DAS_CC_API bool simulateProgram ( const ProgramPtr & program, Context & context, TextWriter & logs,
+        StackAllocator * sharedStack = nullptr );
     // src/ast/ARCHITECTURE_BUILT.md#built-programs
     DAS_CC_API ProgramPtr requireDefaultModules ( const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup,
         CodeOfPolicies & policies );
@@ -1910,7 +1933,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 1
+    #define DAS_ABI_VERSION 2
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

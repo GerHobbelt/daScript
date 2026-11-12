@@ -29,7 +29,7 @@ Running only **some** selected benchmarks (uses `vector_alloc` as a filtering pr
 `[test]` marks a `def f()` or `def f(t : T?)` as a test and exports it. Its arguments, each optional:
 
 - `name = "..."`: the name the run prints and `--test-names` matches, in place of the function's name
-- `description = "..."`: one sentence stating what the test proves. It prints under the test's `--- FAIL` line and nowhere else; an index generator can read it without compiling the file
+- `description = "..."`: one sentence stating what the test proves. It prints under the test's `--- FAIL` line and nowhere else; the file census reads it without compiling the file
 - `timeout = seconds` (an int or a float): this one test's budget. A test that finishes past it is reported failed, naming the budget; the file's `--max-file-time` limit and, in isolated mode, its `--test-timeout` deadline grow by the same amount, so one slow test raises its own limit without loosening any other file's
 
 - `standalone = "..."`: why this test's file cannot share a program with any other - a program-wide registry it fills, a deliberate duplicate that breaks other tests. dastest ignores it; a test-tree gate reads it to accept a small file
@@ -42,7 +42,7 @@ Any other argument, or a wrong type, is a compile error from the macro.
 - `--test-names <namePrefix>`: Run top-level tests matching "namePrefix", such as "namePrefix1"
 - `--test-list <path>`: Path to a file listing one test path per line; restricts the collected set to those paths
 - `--test-only <path>`: Restrict the collected set to this test path (repeatable)
-- `--exclude <substring>`: Skip test files whose base name contains this substring (repeatable)
+- `--exclude <substring>`: Skip test files whose base name contains this substring; a substring with a `/` is matched against the whole path, so `tests/lint/` skips a folder (repeatable)
 - `--test-project <path.das_project>`: Project file. Will be used to compile given tests
 - `--module-cache-dir <dir>`: Keep AST caches per test file and compile
   configuration, including isolated workers. `--verbose` prints each verdict.

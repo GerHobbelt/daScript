@@ -1,7 +1,7 @@
 ﻿#include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
-#include "ast_generate.h"
+#include "daScript/ast/ast_generate.h"
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
 #include "ast_pass_macros.h"
@@ -760,7 +760,7 @@ namespace das {
         oneReturn = nullptr;
         returnCount = 0;
         canFoldResult = true;
-        unsafeDepth = 0;
+        unsafeDepth = f->unsafeGenerator ? 1 : 0;
         consumeDepth = 0;
         func = f;
         func->hasReturn = false;
@@ -1063,8 +1063,19 @@ namespace das {
         if (func)
             func->hasUnsafe = true;
     }
+    // src/ast/ARCHITECTURE_INFER.md#generator-unsafe-block
     ExpressionPtr InferTypes::visit(ExprUnsafe *expr) {
         unsafeDepth--;
+        if (func && func->generator && blocks.empty() && expr->body->rtti_isBlock()) {
+            auto body = static_cast<ExprBlock *>(expr->body);
+            if (!body->isClosure && body->finalList.empty() && scopes.size()) {
+                func->unsafeGenerator = true;
+                body->isCollapseable = true;
+                scopes.back()->needCollapse = true;
+                reportAstChanged();
+                return body;
+            }
+        }
         // an expression-position wrapper (macro-made) carries its body's type; the
         // parser's statement-position `unsafe { }` wraps a statement block and stays untyped
         if (expr->body->type)
@@ -2065,17 +2076,8 @@ namespace das {
             expr->type = new TypeDecl();
         }
         // we replace invoke/*method*/(cptr.method, cptr, ...) with invoke/*method*/(typedecl(cptr.type).method, cptr, ...)
-        if (expr->isInvokeMethod && expr->arguments.size()) {
-            ExprField *eField = nullptr;
-            if (expr->arguments[0]->rtti_isField()) {
-                eField = (ExprField *)expr->arguments[0];
-            } else if (expr->arguments[0]->rtti_isR2V()) {
-                auto eR2V = (ExprRef2Value *)expr->arguments[0];
-                if (eR2V->subexpr->rtti_isField()) {
-                    eField = (ExprField *)eR2V->subexpr;
-                }
-            }
-            if (eField && !eField->value->rtti_isTypeDecl() && !eField->value->type->isAutoOrAlias()) {
+        if (auto eField = expr->methodField()) {
+            if (!eField->value->rtti_isTypeDecl() && !eField->value->type->isAutoOrAlias()) {
                 auto fType = eField->value->type->isPointer() ? eField->value->type->firstType : eField->value->type;
                 auto cType = new TypeDecl(*fType);
                 auto mkType = new ExprTypeDecl(eField->at, cType);
@@ -6560,7 +6562,7 @@ namespace das {
         return evalAndFoldStringBuilder(expr);
     }
 
-    // src/ast/ARCHITECTURE.md#instance-type-size
+    // src/ast/ARCHITECTURE_INFER.md#instance-type-size
     static void keepOnlyInstanceTypeErrors(Program * program) {
         auto isInstanceTypeError = [](const Error &e) { return e.cerr == CompilationError::exceeds_instance_type; };
         auto & errors = program->errors;

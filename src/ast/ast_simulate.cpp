@@ -5,12 +5,12 @@
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
-#include "../simulate/simulate_fusion.h"
+#include "daScript/simulate/simulate_fusion_hooks.h"
 
 #include "daScript/simulate/runtime_array.h"
 #include "daScript/simulate/runtime_table_nodes.h"
 #include "daScript/simulate/runtime_range.h"
-#include "../simulate/runtime_string_delete.h"
+#include "daScript/simulate/runtime_string_delete.h"
 #include "daScript/simulate/hash.h"
 #include "daScript/simulate/das_qsort_r.h"
 
@@ -25,9 +25,6 @@ das::Context * get_context ( int stackSize=0 );//link time resolved dependencies
 
 namespace das
 {
-    // fusion function pointers (defined here in main lib, set by fusion lib)
-    void (*g_fusionContextFn) ( Context & context, TextWriter & logs, bool enableFusion ) = nullptr;
-
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
     static __forceinline int32_t programIndexOf ( const Context & context, const Function * fn ) {
         return context.thisProgram ? context.thisProgram->indexOf(fn) : -1;
@@ -628,26 +625,6 @@ namespace das
         }
     }
 
-    SimNode * Function::makeSimNode ( Context & context, const vector<ExpressionPtr> & ) {
-        if ( copyOnReturn || moveOnReturn ) {
-            if ( context.maxFramedCallDepth ) {
-                return context.code->makeNodeUnrollAny<SimNode_CallAndCopyOrMoveChecked>(int(arguments.size()), at);
-            }
-            return context.code->makeNodeUnrollAny<SimNode_CallAndCopyOrMove>(int(arguments.size()), at);
-        } else if ( fastCall ) {
-            // include/daScript/simulate/ARCHITECTURE.md#fastcall-depth-guard
-            if ( context.maxFastCallDepth ) {
-                return context.code->makeNodeUnrollAny<SimNode_FastCallChecked>(int(arguments.size()), at);
-            }
-            return context.code->makeNodeUnrollAny<SimNode_FastCall>(int(arguments.size()), at);
-        } else {
-            if ( context.maxFramedCallDepth ) {
-                return context.code->makeNodeUnrollAny<SimNode_CallChecked>(int(arguments.size()), at);
-            }
-            return context.code->makeNodeUnrollAny<SimNode_Call>(int(arguments.size()), at);
-        }
-    }
-
     SimNode * Function::simulate (Context & context) const {
         if ( builtIn ) {
             DAS_ASSERTF(0, "can only simulate non built-in function");
@@ -1235,14 +1212,6 @@ namespace das
 
     // r2v
 
-    SimNode * GetR2V ( Context & context, const LineInfo & at, const TypeDeclPtr & type, SimNode * expr ) {
-        if ( type->isRefType() ) {
-            return expr;
-        } else {
-            return context.code->makeValueNode<SimNode_Ref2Value>(type->getR2VType(), at, expr);
-        }
-    }
-
     void SimulateVisitor::visit(const ExprRef2Value * expr) {
         const auto &at = expr->at;
         setE(expr, GetR2V(context, at, expr->type, getE(expr->subexpr)));
@@ -1425,35 +1394,19 @@ namespace das
         setE(expr, context.code->makeNode<SimNode_MakeBlock>(at, getE(expr->block), argSp, expr->stackTop, info));
     }
 
-    bool ExprInvoke::isCopyOrMove() const {
-        auto blockT = arguments[0]->type;
-        return blockT->firstType && blockT->firstType->isRefType() && !blockT->firstType->ref;
-    }
-
     void SimulateVisitor::visit(const ExprInvoke * expr) {
         const auto &at = expr->at;
         auto blockT = expr->arguments[0]->type;
         SimNode_CallBase * pInvoke;
         uint32_t methodOffset = 0;
         if ( expr->isInvokeMethod ) {
-            bool foundOffset = false;
-            if ( expr->arguments[0]->rtti_isField() ) {
-                auto field = static_cast<ExprField*>(expr->arguments[0]);
-                methodOffset = field->fieldRef->offset;
-                foundOffset = true;
-            } else if ( expr->arguments[0]->rtti_isR2V() ) {
-                auto eR2V = static_cast<ExprRef2Value*>(expr->arguments[0]);
-                if ( eR2V->subexpr->rtti_isField() ) {
-                    auto field = static_cast<ExprField*>(eR2V->subexpr);
-                    methodOffset = field->fieldRef->offset;
-                    foundOffset = true;
-                }
-            }
-            if (!foundOffset) {
+            auto field = expr->methodField();
+            if ( !field ) {
                 context.thisProgram->error("internal compilation error, invoke method expects field", "", "", at, CompilationError::internal_field);
                 setE(expr, nullptr);
                 return;
             }
+            methodOffset = field->fieldRef->offset;
         }
         {
             if ( expr->isCopyOrMove() ) {
@@ -1814,15 +1767,31 @@ namespace das
         } else if ( expr->subexpr->type->isGoodTableType() ) {
             return nullptr;
         } else if ( expr->subexpr->type->isHandle() ) {
+            auto annotation = expr->subexpr->type->annotation;
+            uint32_t stride = 0, count = 0;
+            if ( expr->index->rtti_isConstant() && annotation->constIndexLayout(stride, count) ) {
+                uint32_t idxC = cast<uint32_t>::to(static_cast<ExprConst *>(expr->index)->value);
+                if ( idxC >= count ) {
+                    context.thisProgram->error("matrix index out of range", "", "",
+                        expr->subexpr->at, CompilationError::exceeds_array_index);
+                    return nullptr;
+                }
+                gc_local<TypeDecl> readType = new TypeDecl(r2vType->baseType, cppBindingLineInfo());
+                if ( auto tnode = sv_trySimulate(expr->subexpr, idxC*stride + extraOffset, readType.ptr) ) {
+                    return tnode;
+                }
+            }
+            auto prv = simulateExpression(expr->subexpr);
+            auto pidx = simulateExpression(expr->index);
             SimNode * result;
             if ( r2vType->baseType!=Type::none ) {
-                result = expr->subexpr->type->annotation->simulateGetAtR2V(context, at, r2vType, expr->subexpr, expr->index, extraOffset);
+                result = annotation->simulateGetAtR2V(context, at, r2vType, prv, pidx, extraOffset);
                 if ( !result ) {
                     context.thisProgram->error("integration error, simulateGetAtR2V returned null", "", "",
                                                at, CompilationError::internal_expression );
                 }
             } else {
-                result = expr->subexpr->type->annotation->simulateGetAt(context, at, r2vType, expr->subexpr, expr->index, extraOffset);
+                result = annotation->simulateGetAt(context, at, r2vType, prv, pidx, extraOffset);
                 if ( !result ) {
                     context.thisProgram->error("integration error, simulateGetAt returned null", "", "",
                                                at, CompilationError::internal_expression );
@@ -3144,7 +3113,7 @@ namespace das
                     result->source_iterators[t] = expr->sources[t]->type->annotation->simulateGetIterator(
                         context,
                         expr->sources[t]->at,
-                        expr->sources[t]
+                        getE(expr->sources[t])
                     );
                 } else if ( expr->sources[t]->type->baseType==Type::tFixedArray ) {
                     result->source_iterators[t] = context.code->makeNode<SimNode_FixedArrayIterator>(
@@ -4091,11 +4060,7 @@ namespace das
         // never asked, and a function it shares with the user program gets hashed by that
         // program's own simulate
         if ( !isCompilingMacros ) {
-            for ( int i=0, is=context.totalFunctions; i!=is; ++i ) {
-                Function * func = indexToFunction[i];
-                SimFunction & fn = context.functions[i];
-                func->hash = getFunctionHash(func, fn.code, &context);
-            }
+            hashFunctions(context, indexToFunction);
         }
         for (auto pm : library.modules) {
             pm->structures.foreach([&](auto st){
@@ -4128,9 +4093,8 @@ namespace das
             // a host may keep the program, so free its tables after the main simulate; the folder and the macro
             // module simulate it mid-compile, AOT and JIT emitters read the tables later, hosts read usedVariables
             if ( !policies.keep_symbol_tables && !folding && !isCompilingMacros && !is_in_aot() && !policies.jit_enabled ) {
-                usedFunctions = {};
-                functionIndices = {};
-                variableIndices = {};
+                functionStates = {};
+                for ( auto & it : variableStates ) it.second.index = -1;
             }
         }
         if ( options.getBoolOption("log_total_compile_time",policies.log_total_compile_time)
@@ -4155,18 +4119,26 @@ namespace das
                 }
             });
         }
-        uint64_t res = getVariableListAotHash(globs, initHash);
+        uint64_t res = getVariableListAotHash(this, globs, initHash);
         // add init functions to dependencies
         const uint64_t fnv_prime = 1099511628211ul;
         for (auto& pm : library.modules) {
             pm->functions.foreach([&](auto pfun){
                 if (indexOf(pfun) < 0 || !isUsed(pfun) || !pfun->init)
                     return;
-                res = (res ^ pfun->aotHash) * fnv_prime;
+                res = (res ^ getFunctionAotHash(this, pfun)) * fnv_prime;
             });
         }
         initSemanticHashWithDep = res; // pass it to the standalone context registration
         return initSemanticHashWithDep;
+    }
+
+    // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
+    void Program::hashFunctions ( Context & context, const das_hash_map<int,Function *> & byIndex ) {
+        for ( auto & it : functionStates ) it.second.aotHash = 0;
+        for ( auto & [index, func] : byIndex ) {
+            setHash(func, getFunctionHash(func, context.functions[index].code, &context));
+        }
     }
 
     void Program::linkCppAot ( Context & context, AotLibrary & aotLib, TextWriter & logs ) {
@@ -4183,19 +4155,14 @@ namespace das
                 indexToFunction[indexOf(pfun)] = pfun;
             });
         }
-        for ( int fni=0, fnis=context.totalFunctions; fni!=fnis; ++fni ) {
-            if ( !fnn[fni]->noAot ) {
-                SimFunction & fn = context.functions[fni];
-                fnn[fni]->hash = getFunctionHash(fnn[fni], fn.code, &context);
-            }
-        }
+        hashFunctions(context, indexToFunction);
         vector<pair<int,uint64_t>> misses;
         vector<pair<int,const char *>> declined;
         das_hash_map<Module *,int> linkedPerModule;
         for ( int fni=0, fnis=context.totalFunctions; fni!=fnis; ++fni ) {
             if ( !fnn[fni]->noAot && !(isLlvmAot && fnn[fni]->requestNoJit) ) {
                 SimFunction & fn = context.functions[fni];
-                uint64_t semHash = getFunctionAotHash(fnn[fni]);
+                uint64_t semHash = getFunctionAotHash(this, fnn[fni]);
                 auto it = aotLib.find(semHash);
                 if ( it != aotLib.end() && it->second.declineReason ) {
                     if ( logIt ) logs << "DECLINED " << fn.mangledName << " AOT=0x" << HEX << semHash << DEC << ": " << it->second.declineReason << "\n";
@@ -4232,7 +4199,7 @@ namespace das
                 tp << "other functions of module '" << fnModule->name << "' link, so its AOT artifact (C++ or LLVM object) is stale for this one\n";
                 tp << "regenerate the artifact and rebuild (skills/internal/aot_hash_desync_debugging.md)\n";
             }
-            tp << "// " << getAotHashComment(fnn[fni]) << "\n";
+            tp << "// " << getAotHashComment(this, fnn[fni]) << "\n";
             printSimFunction(tp, &context, indexToFunction[fni], fn.code, true);
             linkError(string(fn.mangledName), tp.str() );
         }

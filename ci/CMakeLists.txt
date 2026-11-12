@@ -78,7 +78,7 @@ set(DAS_EXTENDED_CORE
     check_example_games check_dasllama_site run_tests_bench_updater
     run_tests_pr_babysit check_dasgen run_tests_review_md run_tests_dastest
     check_lint_tree check_lint_dasllama check_ast_verify_changed check_line_length check_gated_das check_review_gates
-    check_tests_index check_standalone_exes check_format check_format_exe run_utils_tests
+    check_standalone_exes check_format check_format_exe run_utils_tests
     run_tests_dap_bridge)
 if(NOT WIN32)
     # check_model_mint: its test stands in a shell script for daslang, which Windows cannot exec;
@@ -120,8 +120,14 @@ das_lane_group(run_extended_modules "Running the extended checks (modules)" ${DA
 das_lane_group(run_extended_all "Running every extended check"
     ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY})
 
+# The dasLLVM vector-math rail pins vecmath's answers on Apple silicon; the extended checks have
+# no macOS cell, so the darwin build cells run it.
+set(DAS_BUILD_LANE_APPLE "")
+if(APPLE AND TARGET run_tests_llvm_vector_math AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    list(APPEND DAS_BUILD_LANE_APPLE run_tests_llvm_vector_math)
+endif()
 das_lane_group(run_build "Running the build lane"
-    run_tests_sweeps test-small run_tests_aot_subset)
+    run_tests_sweeps test-small run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
 das_lane_group(run_build_nightly "Running the build lane's nightly sweeps"
     run_tests_slow run_backend_sweeps test_aot_subset)
 das_lane_group(run_build_sanitizers "Running the sanitizer lane"
@@ -133,7 +139,7 @@ das_lane_group(run_build_mingw "Running the mingw lane"
 # The isolated retry of a lane whose sweep failed: the workflow chains `<lane> || <lane>_isolated`
 # (cmake has no retry primitive inside one target).
 das_lane_group(run_build_isolated "Retrying the build lane's sweeps in isolated mode"
-    run_tests_sweeps_isolated test-small run_tests_aot_subset)
+    run_tests_sweeps_isolated test-small run_tests_aot_subset ${DAS_BUILD_LANE_APPLE})
 das_lane_group(run_build_sanitizers_isolated "Retrying the sanitizer lane's sweep in isolated mode"
     run_tests_interpreter_isolated test-small)
 das_lane_group(run_build_mingw_isolated "Retrying the mingw lane's sweeps in isolated mode"
