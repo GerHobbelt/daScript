@@ -451,8 +451,10 @@ def gate_review_md(ctx : PreflightCtx) : GateResult {
 }
 
 //! CI's `Test review-md discovery` step, suite for suite
-let REVIEW_MD_TEST_SUITES <- ["utils/internal/review-md/test_scan.das", "utils/internal/review-md/test_gate.das",
-    "utils/internal/review-md/test_walkers.das", "utils/internal/make-pr/test_gates.das", "utils/internal/preflight/tests"]
+let REVIEW_MD_TEST_SUITES <- ["utils/internal/review-md/test_scan.das",
+    "utils/internal/review-md/uncategorized.das",
+    "utils/internal/review-md/test_walkers.das", "utils/internal/make-pr/test_gates.das",
+    "utils/internal/preflight/tests"]
 
 def gate_review_md_tests(ctx : PreflightCtx) : GateResult {
     let t0 = ref_time_ticks()
@@ -646,10 +648,7 @@ def gate_ast_verify(ctx : PreflightCtx) : GateResult {
     // the CI step's set: changed .das minus the negative fixtures, plus the qmacro canary
     var files : array<string>
     for (f in ctx.changed_das) {
-        let base = base_name(f)
-        // ast-fuzz/selftest holds deliberately broken fixtures; test_ast_fuzz.das owns them
-        continue if (starts_with(base, "cant_") || starts_with(base, "failed_") || starts_with(base, "invalid_")
-                || find(f, "ast-fuzz/selftest/") >= 0)
+        continue if (ast_verify_skips(f, true))
         files |> push(f)
     }
     if (empty(files)) {
@@ -1359,6 +1358,12 @@ def gate_tests_cpp(ctx : PreflightCtx) : GateResult {
         return GateResult(name = "tests-cpp", status = GateStatus.Skip, seconds = seconds_since(t0),
             detail = "no configured build dir — cmake -B build first")
     }
+    let b = run_argv(["cmake", "--build", ctx.build_dir, "--config", ctx.config,
+        "--target", "tests-cpp-small", "--parallel", cmake_jobs(ctx)])
+    if (b.rc != 0) {
+        return classify_build_fail("tests-cpp", "the small C++ test binaries did not build",
+            b, ctx.daslang, t0)
+    }
     var args <- ["ctest", "--test-dir", ctx.build_dir]
     if (ctx.multi_config) {
         args |> push("--build-config")
@@ -1366,9 +1371,9 @@ def gate_tests_cpp(ctx : PreflightCtx) : GateResult {
     }
     args |> push("-L")
     args |> push("small")
-    args |> push("--no-tests=error")        // unbuilt tests-cpp-small must FAIL, not 0-tests-pass
+    args |> push("--no-tests=error")
     args |> push("--output-on-failure")
-    return run_test_gate("tests-cpp", args, "ctest -L small failures (build tests-cpp-small target if missing)")
+    return run_test_gate("tests-cpp", args, "ctest -L small failures")
 }
 
 //! The build fan-out for every cmake invocation: the user's ``-j`` when set, else hardware
@@ -1484,11 +1489,11 @@ def gate_imgui(ctx : PreflightCtx) : GateResult {
     }
     // modules/dasImgui/tests lies outside tests/, so --test tests/ sweeps
     // never reach it — the gate targets the folder directly.
-    // glfw_synth + key_hud cannot pass headless (no GLFW event queue);
+    // glfw_synth cannot pass headless (no GLFW event queue);
     // embedded_terminal needs the Windows-only ConPTY backend, so only Windows runs it
     var argv <- [ctx.daslang, "dastest/dastest.das", "--", "--test", "modules/dasImgui/tests", "--headless",
         "--isolated-mode", "--isolated-mode-threads", "4", "--timeout", "600", "--failures-only",
-        "--exclude", "glfw_synth", "--exclude", "key_hud"]
+        "--exclude", "glfw_synth"]
     if (get_platform_name() != "windows") {
         argv |> push("--exclude")
         argv |> push("embedded_terminal")

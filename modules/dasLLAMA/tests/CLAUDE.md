@@ -4937,7 +4937,7 @@ Every `[test]` file requiring a `dasllama/*` module outside this folder, each wi
   same-dir name: the chat request's `response_format` / `tool_choice` fields read to a grammar text
   or a refusal (model-free), and the grammar constraint walking tinyllama's own token pieces along a
   schema's sentence, the stop token admitted at its end alone (JIT, skips without the model).
-- `utils/dasllama-server/test_worker_dispatch.das` - requires the server (`openai_server`) by
+- `utils/dasllama-server/uncategorized__dasllama_internal_stack_524288.das` (worker dispatch) - requires the server (`openai_server`) by
   bare same-dir name, like the server suites beside it.
 - `utils/dasllama-server/test_server_flags.das` - requires the server's program root (`main`) and
   `openai_server` by bare same-dir name; its ctx-clamp cell doubles the engine's K/V room seam
@@ -4953,7 +4953,7 @@ Every `[test]` file requiring a `dasllama/*` module outside this folder, each wi
 - `utils/dasllama-server/test_exchange_client.das` - requires `dasllama/dasllama_exchange` by
   registered name (nothing pins it to that directory); it stays beside the server suites
   because its fixed test port is coordinated with theirs (see its `TEST_PORT` note).
-- `modules/dasLLVM/tests/test_grid.das`, `test_tune.das`, `test_tuned.das` - the tune
+- `modules/dasLLVM/tests/test_tune.das`, `test_tuned.das` - the tune
   framework's own tests; they require `dasllama/dasllama_tune` (the tuner contract) and
   live with dasLLVM under `modules/dasLLVM/REVIEW.md`.
 - `modules/dasLLAMA/benchmarks/matmul/test_matmul_par.das` - the bench self-check, requiring

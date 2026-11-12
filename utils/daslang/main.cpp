@@ -618,7 +618,9 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
                 tout << "ser: wrote " << cres.wroteBytes << " bytes to '" << cacheWritePath << "'\n";
             }
         }
-        if ( cres.saveFailed ) {
+        // the default cache is best effort and quiet: a program that owns stdout for a
+        // protocol (the MCP and DAP bridges, the LSP) must not find host text in it
+        if ( cres.saveFailed && !cacheQuiet ) {
             tout << "ser: cannot write '" << cacheWritePath << "'\n";
         }
     };
@@ -647,13 +649,14 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
             startupSimulateUsec += get_time_usec(simulate0);
             finishModuleCache();
             // Check for compiler leaks (TypeDecl nodes left on thread root after compile+simulate)
-            if ( !gc_thread_root_is_settled(tout, "GC COMPILE LEAK", "after compile") ) {
+            auto compileLeaked = !gc_thread_root_is_settled(tout, "GC COMPILE LEAK", "after compile");
+            if ( compileLeaked ) {
                 exitCode = 1;
             }
             if ( !pctx ) {
                 exitCode = 1;
             } else if ( dryRun ) {
-                exitCode = 0;
+                exitCode = compileLeaked ? 1 : 0;
                 auto li = LineInfoArg();
                 toLog(LogLevel::info, (string("dry run: ") + fn + "\n").c_str(), pctx.get(), &li);
             } else if ( program->thisModule->isModule ) {
@@ -696,7 +699,7 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
                     startupRunUsec += get_time_usec(run0);
                     if ( auto ex = pctx->getException() ) {
                         tout << "EXCEPTION: " << ex << " at " << pctx->exceptionAt.describe() << "\n";
-                        exitCode = 1;
+                        exitCode = das::DAS_PANIC_EXIT_CODE;
                         das::jobque_teardown_or_exit_after_panic(3000);   // src/builtin/ARCHITECTURE_JOBQUE.md#jobque-panic-teardown
                     } else if ( fnTest->debugInfo && fnTest->debugInfo->result ) {
                         auto resType = fnTest->debugInfo->result->type;
@@ -707,7 +710,8 @@ int compile_and_run ( const string & fn, const string & mainFnName, bool outputP
                         }
                     }
                     // Check for app leaks (TypeDecl nodes created during execution)
-                    if ( !gc_thread_root_is_settled(tout, "GC APP LEAK", "after execution") ) {
+                    auto appLeaked = !gc_thread_root_is_settled(tout, "GC APP LEAK", "after execution");
+                    if ( (appLeaked || compileLeaked) && exitCode != das::DAS_PANIC_EXIT_CODE ) {
                         exitCode = 1;
                     }
                 }

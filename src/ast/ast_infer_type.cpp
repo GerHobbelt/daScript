@@ -3774,8 +3774,6 @@ namespace das {
         }
         resetBlockFlow(block);
         if (block->isClosure) {
-            tryDepthAtClosure.push_back(tryDepth);
-            tryDepth = 0;
             if (block->returnType) {
                 blocks.push_back(block);
                 TypeDecl::clone(block->type, block->returnType);
@@ -3808,7 +3806,7 @@ namespace das {
             var->type = new TypeDecl(Type::autoinfer, var->at);  // repair in place; the sticky error still fails the compile
             var->type->at = var->at;
         }
-        if (!var->can_shadow && !program->policies.allow_block_variable_shadowing) {
+        if (!var->can_shadow && !block->isLambdaBlock && !program->policies.allow_block_variable_shadowing) {
             if (func) {
                 for (auto &fna : func->arguments) {
                     if (fna->name == var->name) {
@@ -3926,10 +3924,6 @@ namespace das {
         popVarStack();
         scopes.pop_back();
         inFinally.pop_back();
-        if (block->isClosure) {
-            tryDepth = tryDepthAtClosure.back();
-            tryDepthAtClosure.pop_back();
-        }
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
             if (block->list.size()) {
@@ -4727,10 +4721,6 @@ namespace das {
         }
     }
     ExpressionPtr InferTypes::visit(ExprReturn *expr) {
-        if (tryDepth > 0) {
-            error("return inside a try/recover arm; set a variable in the arm and return after the pair", "", "",
-                  expr->at, CompilationError::return_in_try_recover);
-        }
         if (blocks.size()) {
             ExprBlock *block = blocks.back();
             expr->block = block;
@@ -6343,7 +6333,8 @@ namespace das {
                     return mks;
                 } else if (aliasT->isStructure() && aliasT->structType) {
                     // this is Blah(args...) where Blah is a typedef for a struct — promote to StructName(args...)
-                    auto structName = aliasT->structType->name;
+                    auto structName = thisModule->isVisibleDirectly(aliasT->structType->module)
+                        ? aliasT->structType->getMangledName() : aliasT->structType->name;
                     if (structName != expr->name) {
                         reportAstChanged();
                         auto newCall = expr->clone();

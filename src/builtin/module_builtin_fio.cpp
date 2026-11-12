@@ -229,6 +229,20 @@ namespace das {
         return result;
     }
 #endif
+
+    // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
+    DAS_API string dynamic_module_vintage_error(bool hasStamp, uint64_t vintage) {
+        if (!hasStamp) {
+            return "carries no ABI vintage stamp (built before vintage stamps); rebuild the module against current daScript headers";
+        }
+        if (vintage != das_abi_vintage()) {
+            TextWriter tw;
+            tw << "was built against a different daScript - other headers, version or ABI version (vintage 0x" << HEX << vintage
+               << " vs host 0x" << das_abi_vintage() << DEC << "); rebuild the module";
+            return tw.str();
+        }
+        return string();
+    }
 }
 
 #if DAS_NO_FILEIO
@@ -246,6 +260,7 @@ namespace das {
     bool das_file_stat_utf8 ( const char *, uint64_t &, int64_t &, bool & ) { return false; }
     bool das_remove_utf8 ( const char * ) { return false; }
     bool das_rename_utf8 ( const char *, const char * ) { return false; }
+    bool das_rename_utf8 ( const char *, const char *, bool & targetHeldOpen ) { targetHeldOpen = false; return false; }
     void das_each_directory_entry ( const char *, void (*)(const char *, bool, void *), void * ) {}
     void builtin_map_file(const FILE* f, const TBlock<void, TTemporary<TArray<uint8_t>>>& blk, Context* context, LineInfoArg * at) GENERATE_IO_STUB
     void * builtin_fmap_open ( const char * name, uint64_t * size, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
@@ -325,6 +340,7 @@ namespace das {
     bool builtin_remove_file_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
     bool builtin_rename_file_ec ( const char * old_path, const char * new_path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
     bool builtin_mkdir_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
+    bool builtin_mkdir_rec_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
     bool builtin_rmdir_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
     bool builtin_rmdir_rec_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) GENERATE_IO_STUB
 #undef GENERATE_IO_STUB
@@ -353,6 +369,7 @@ namespace das {
     bool builtin_stat ( const char *, FStat & ) GENERATE_IO_STUB_RET
     bool builtin_chdir ( const char * ) GENERATE_IO_STUB_RET
     bool builtin_mkdir ( const char * ) GENERATE_IO_STUB_RET
+    bool builtin_mkdir_rec ( const char * ) GENERATE_IO_STUB_RET
     void builtin_exit ( int32_t, Context *, LineInfoArg * ) GENERATE_IO_STUB
     void builtin_exit_now ( int32_t, Context *, LineInfoArg * ) GENERATE_IO_STUB
     char * builtin_resolve_this_module_dir ( const char *, bool, Context * ) GENERATE_IO_STUB_RET
@@ -472,6 +489,22 @@ namespace das {
 
     bool das_rename_utf8 ( const char * from, const char * to ) {
         return builtin_rename_file(from, to);
+    }
+
+    bool das_rename_utf8 ( const char * from, const char * to, bool & targetHeldOpen ) {
+        targetHeldOpen = false;
+        if ( !from || !to ) return false;
+#if defined(_WIN32)
+        auto wideFrom = das_utf8_to_wide(from);
+        auto wideTo = das_utf8_to_wide(to);
+        if ( wideFrom.empty() || wideTo.empty() ) return false;
+        if ( MoveFileExW(wideFrom.c_str(), wideTo.c_str(), MOVEFILE_REPLACE_EXISTING) != 0 ) return true;
+        DWORD err = GetLastError();
+        targetHeldOpen = err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED || err == ERROR_USER_MAPPED_FILE;
+        return false;
+#else
+        return rename(from, to) == 0;
+#endif
     }
 
     void das_each_directory_entry ( const char * dir, void (*fn)(const char * name, bool isDirectory, void * user), void * user ) {
@@ -2522,6 +2555,32 @@ namespace das {
         return true;
     }
 
+    bool builtin_mkdir_rec ( const char * path ) {
+        if ( !path || !*path ) return true;
+        auto p = das_to_path(path);
+        if ( p.empty() ) return false;
+        std::error_code ec;
+        if ( std::filesystem::is_directory(p, ec) ) return true;
+        std::filesystem::create_directories(p, ec);
+        return !ec && std::filesystem::is_directory(p, ec);
+    }
+
+    bool builtin_mkdir_rec_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) {
+        error = nullptr;
+        if ( !path || !*path ) return true;
+        auto p = das_to_path(path);
+        if ( p.empty() ) { error = empty_path_error(ctx, at); return false; }
+        std::error_code ec;
+        if ( std::filesystem::is_directory(p, ec) ) return true;
+        std::filesystem::create_directories(p, ec);
+        if ( ec ) { error = ec_to_string(ec, ctx, at); return false; }
+        if ( !std::filesystem::is_directory(p, ec) ) {
+            error = ec_to_string(ec ? ec : std::make_error_code(std::errc::not_a_directory), ctx, at);
+            return false;
+        }
+        return true;
+    }
+
     bool builtin_rmdir_ec ( const char * path, char * & error, Context * ctx, LineInfoArg * at ) {
         error = nullptr;
         if ( !path ) { error = empty_path_error(ctx, at); return false; }
@@ -2637,15 +2696,17 @@ namespace das {
             LOG(LogLevel::info) << "[module] " << (mod_name ? mod_name : "(null)") << " <- " << actualPath
                 << " : " << (lib ? "loaded" : ("FAILED - " + dlErr)) << "\n";
         }
+        auto report = [&](const string & what) {
+            auto err_msg = "dynamic module `" + string(mod_name ? mod_name : "(null)") + "` - " + what + "\n";
+            if (context) context->to_err(at, err_msg.c_str());
+            else LOG(LogLevel::error) << err_msg;
+            if (context && static_cast<RegisterOnError>(on_error) == RegisterOnError::Fail) {
+                context->throw_error(err_msg.c_str());
+            }
+        };
         if (!lib) {
             if (static_cast<RegisterOnError>(on_error) != RegisterOnError::Quiet) {
-                auto err_msg = "dynamic module `" + string(mod_name) + "` - failed to load: " + actualPath
-                    + (dlErr.empty() ? string("\n") : (" (" + dlErr + ")\n"));
-                if (context) context->to_err(at, err_msg.c_str());
-                else LOG(LogLevel::error) << err_msg;
-                if (context && static_cast<RegisterOnError>(on_error) == RegisterOnError::Fail) {
-                    context->throw_error(err_msg.c_str());
-                }
+                report("failed to load: " + actualPath + (dlErr.empty() ? string() : (" (" + dlErr + ")")));
             } else {
                 // Quiet: a sibling-module DT_NEEDED dependency may not be loaded yet
                 // (module .so's live in modules/<dep>/, not on RUNPATH, so a dependent
@@ -2655,42 +2716,26 @@ namespace das {
             }
             return nullptr;
         }
+        auto broken = [&](const string & what) -> void * {
+            report(what);
+            closeLibrary(lib);
+            return nullptr;
+        };
         const auto regName = getDynModuleRegistratorName(mod_name);
         auto rawFn = getFunctionAddress(lib, regName.c_str());
         if (!rawFn) {
-            auto err_msg = "dynamic module `" + string(mod_name) + "` - function `" + regName + "` not found in `" + actualPath + "`\n";
-            if (context) context->to_err(at, err_msg.c_str());
-            else LOG(LogLevel::error) << err_msg;
-            if (context && static_cast<RegisterOnError>(on_error) == RegisterOnError::Fail) {
-                context->throw_error(err_msg.c_str());
-            }
-            closeLibrary(lib);
-            return nullptr;
+            return broken("function `" + regName + "` not found in `" + actualPath + "`");
+        }
+        // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
+        auto vinFn = getFunctionAddress(lib, getDynModuleVintageName(mod_name).c_str());
+        auto vintage = vinFn ? reinterpret_cast<uint64_t(*)()>(vinFn)() : 0;
+        if (auto why = dynamic_module_vintage_error(vinFn != nullptr, vintage); !why.empty()) {
+            return broken("(" + actualPath + ") " + why);
         }
         auto fn = reinterpret_cast<Module*(*)(int)>(rawFn);
         auto mod = fn(DAS_BUILD_ID);
         if (!mod) {
-            auto err_msg = "dynamic module `" + string(mod_name) + "` - build-id mismatch (host " + to_string(DAS_BUILD_ID) + "); rebuild the module for current configuration\n";
-            if (context) context->to_err(at, err_msg.c_str());
-            else LOG(LogLevel::error) << err_msg;
-            if (context && static_cast<RegisterOnError>(on_error) == RegisterOnError::Fail) {
-                context->throw_error(err_msg.c_str());
-            }
-            closeLibrary(lib);
-            return nullptr;
-        }
-        // Module-vintage stamp: DAS_BUILD_ID (checked above) changes only at releases, so a module
-        // built against DIFFERENT headers of the SAME version passes it and is silently, subtly
-        // wrong (ABI drift surfaces as behavior/perf skew, not a crash). Warn loud, don't refuse.
-        auto vinFn = getFunctionAddress(lib, getDynModuleVintageName(mod_name).c_str());
-        if (!vinFn) {
-            LOG(LogLevel::warning) << "dynamic module `" << mod_name << "` (" << actualPath
-                << ") carries no ABI vintage stamp (built before vintage stamps) - rebuild it against current daScript headers\n";
-        } else if (auto vintage = reinterpret_cast<uint64_t(*)()>(vinFn)(); vintage != das_abi_vintage()) {
-            LOG(LogLevel::warning) << "dynamic module `" << mod_name << "` (" << actualPath
-                << ") was built against DIFFERENT daScript headers (vintage 0x" << HEX << vintage
-                << " vs host 0x" << das_abi_vintage() << DEC
-                << ") - ABI drift surfaces as subtle misbehavior, not a crash; rebuild the module\n";
+            return broken("its registrar returned no module (host build-id " + to_string(DAS_BUILD_ID) + "); rebuild the module for current configuration");
         }
         *ModuleKarma += unsigned(intptr_t(mod));
         g_registered_dynamic_modules.emplace_back(path, mod_name, mod->name);
@@ -3445,6 +3490,12 @@ namespace das {
                     ->arg("path");
             addExtern<DAS_BIND_FUN(builtin_mkdir_ec)>(*this, lib, "mkdir",
                 SideEffects::modifyArgumentAndExternal, "builtin_mkdir_ec")
+                    ->args({"path","error","context","at"});
+            addExtern<DAS_BIND_FUN(builtin_mkdir_rec)>(*this, lib, "mkdir_rec",
+                SideEffects::modifyExternal, "builtin_mkdir_rec")
+                    ->arg("path");
+            addExtern<DAS_BIND_FUN(builtin_mkdir_rec_ec)>(*this, lib, "mkdir_rec",
+                SideEffects::modifyArgumentAndExternal, "builtin_mkdir_rec_ec")
                     ->args({"path","error","context","at"});
             addExtern<DAS_BIND_FUN(builtin_rmdir)>(*this, lib, "rmdir",
                 SideEffects::modifyExternal, "builtin_rmdir")

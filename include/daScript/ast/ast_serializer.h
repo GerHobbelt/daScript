@@ -362,7 +362,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 255;   // 255: an auto literal is seeded from every destination, not only a call argument
+            return 258;   // 258: a loop that can be left no longer satisfies the return-path check
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
