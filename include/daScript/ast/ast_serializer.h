@@ -361,7 +361,7 @@ namespace das {
         AstSerializer & serializeModule ( Module & module, bool already_exists );
 
         static constexpr uint32_t getVersion () {
-            return 275;   // 275: a spliced loop return retests its flag only after an inner loop
+            return 277;   // 277: a yielding generator loop holds the values made in its header in generator variables
         }
 
         void serializeProgram ( ProgramPtr program, ModuleGroup & libGroup ) noexcept;
