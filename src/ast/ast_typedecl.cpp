@@ -3579,7 +3579,7 @@ namespace das
         } else if ( isEnumT() ) {
             return enumType ? getTypeBaseSize(enumType->baseType) : getTypeBaseSize(Type::tInt);
         } else {
-            if ( baseType==Type::alias || baseType==Type::autoinfer || baseType==Type::option || baseType==Type::typeMacro ) {
+            if ( baseType==Type::alias || baseType==Type::autoinfer || baseType==Type::option || baseType==Type::typeDecl || baseType==Type::typeMacro ) {
                 failed = true;
                 return 0;
             }
@@ -3625,7 +3625,7 @@ namespace das
         } else if ( isEnumT() ) {
             return enumType ? getTypeBaseAlign(enumType->baseType) : getTypeBaseAlign(Type::tInt);
         } else {
-            if ( baseType==Type::alias || baseType==Type::autoinfer || baseType==Type::option || baseType==Type::typeMacro ) {
+            if ( baseType==Type::alias || baseType==Type::autoinfer || baseType==Type::option || baseType==Type::typeDecl || baseType==Type::typeMacro ) {
                 failed = true;
                 return 0;
             }
@@ -4205,7 +4205,7 @@ namespace das
         {   Type::tVariant,     "Variant"  }
     };
 
-    static string g_aotMainModuleName;
+    static thread_local string g_aotMainModuleName;
 
     void setAotMainModuleName ( const string & name ) {
         g_aotMainModuleName = name;

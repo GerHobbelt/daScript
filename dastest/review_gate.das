@@ -240,25 +240,37 @@ def private strip_to_line_comment(text : string; script_quotes : bool) : string 
 //! single quote does too, `script_urls` is the scanner that reads it correctly.
 def strip_line_comments(text : string) : string => strip_to_line_comment(text, false)
 
-def private quoted_ident_tokens(text : string) : array<string> {
+def quoted_segments(text : string; quote : string = "\"") : array<string> {
+    //! Every run of `text` between an opening `quote` and the `quote`
+    //! that closes it, in order, empty runs included. No escape is
+    //! read: a `quote` always opens or closes.
     var out : array<string>
     var inside = false
-    for (seg in split(text, "\"")) {
-        if (inside && !empty(seg)) {
-            var all_ident = true
-            peek_data(seg) $(d) {
-                for (i in range(length(d))) {
-                    if (!is_ident_byte(int(d[i]))) {
-                        all_ident = false
-                        break
-                    }
-                }
-            }
-            if (all_ident) {
-                out |> push(seg)
-            }
+    for (seg in split(text, quote)) {
+        if (inside) {
+            out |> push(seg)
         }
         inside = !inside
+    }
+    return <- out
+}
+
+def private quoted_ident_tokens(text : string) : array<string> {
+    var out : array<string>
+    for (seg in quoted_segments(text)) {
+        continue if (empty(seg))
+        var all_ident = true
+        peek_data(seg) $(d) {
+            for (i in range(length(d))) {
+                if (!is_ident_byte(int(d[i]))) {
+                    all_ident = false
+                    break
+                }
+            }
+        }
+        if (all_ident) {
+            out |> push(seg)
+        }
     }
     return <- out
 }
