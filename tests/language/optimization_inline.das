@@ -143,6 +143,36 @@ def find_nested(m : array<array<int>>; k : int) : int {
 }
 
 [inline]
+def first_row_with(m : array<array<int>>; k : int) : int {
+    var row_index = 0;
+    for (row in m) {
+        for (v in row) {
+            if (v == k) {
+                return row_index;
+            }
+        }
+        row_index++;
+    }
+    return -1;
+}
+
+[inline]
+def first_row_with_while(m : array<array<int>>; k : int) : int {
+    var row_index = 0;
+    for (row in m) {
+        var i = 0;
+        while (i < length(row)) {
+            if (row[i] == k) {
+                return row_index;
+            }
+            i++;
+        }
+        row_index++;
+    }
+    return -1;
+}
+
+[inline]
 def early_void(var s : SVec; x : int) {
     if (x < 0) {
         return ;
@@ -243,6 +273,16 @@ def target_loop_ret(src : array<int>; k : int) : int {
     return find_first_gt(src, k); // return under a loop: generated flag + break
 }
 
+[export]
+def target_nested_loop_ret(m : array<array<int>>; k : int) : int {
+    return first_row_with(m, k);
+}
+
+[export]
+def target_nested_while_ret(m : array<array<int>>; k : int) : int {
+    return first_row_with_while(m, k);
+}
+
 def has(s, sub : string) : bool => find(s, sub, 0) >= 0
 
 def count_of(s, sub : string) : int => length(split(s, sub)) - 1
@@ -289,6 +329,20 @@ def test_inline_fired(t : T?) {
             let b = body_of(t, "target_loop_ret");
             t |> equal(count_of(b, "find_first_gt("), 0);
             t |> success(has(b, "_ret"), "loop return rides the flag: {b}");
+            t |> equal(count_of(b, "_ret )"), 1,
+                "the flag is tested once, after the loop, never per iteration: {b}");
+        }
+        t |> run("return under nested loops retests the flag in the outer loop only") @(t : T?) {
+            let b = body_of(t, "target_nested_loop_ret");
+            t |> equal(count_of(b, "first_row_with("), 0);
+            t |> equal(count_of(b, "_ret )"), 2,
+                "one retest after the inner loop, one after the outer: {b}");
+        }
+        t |> run("return under a while inside a for retests the flag after the while") @(t : T?) {
+            let b = body_of(t, "target_nested_while_ret");
+            t |> equal(count_of(b, "first_row_with_while("), 0);
+            t |> equal(count_of(b, "_ret )"), 2,
+                "one retest after the inner loop, one after the outer: {b}");
         }
     }
 }
@@ -395,6 +449,19 @@ def test_inline_behavior(t : T?) {  // nolint:STYLE038 - flat list of independen
         m |> emplace(r2);
         t |> equal(find_nested(m, 4), 1);
         t |> equal(find_nested(m, 9), 0);
+        var rows_sharing_key : array<array<int>>;
+        var first_row <- [1, 2];
+        var second_row <- [2, 3];
+        rows_sharing_key |> emplace(first_row);
+        rows_sharing_key |> emplace(second_row);
+        t |> equal(target_nested_loop_ret(rows_sharing_key, 2), 0,
+            "the first row that holds the key, though the second holds it too");
+        t |> equal(target_nested_loop_ret(rows_sharing_key, 3), 1);
+        t |> equal(target_nested_loop_ret(rows_sharing_key, 9), -1);
+        t |> equal(target_nested_while_ret(rows_sharing_key, 2), 0,
+            "a while inside a for stops the outer loop too");
+        t |> equal(target_nested_while_ret(rows_sharing_key, 3), 1);
+        t |> equal(target_nested_while_ret(rows_sharing_key, 9), -1);
     }
     t |> run("void early return skips the write") @(t : T?) {
         var v = SVec(x = 0, y = 7);
@@ -774,4 +841,122 @@ def test_inline_unsafe_behavior(t : T?) {
         t |> equal(target_must_unsafe(6), 42)
         t |> equal(target_devirt_unsafe_literal(41), 42)
     }
+}
+
+struct HostPair {
+    a : int
+    b : int
+}
+
+variant HostTag {
+    i : int
+    f : float
+}
+
+struct HostNode {
+    arr : int[4]
+    n : int
+    v : float3
+}
+
+var g_host = HostNode(n = 2, v = float3(5.0, 6.0, 7.0))
+
+[inline]
+def private same_node(var o : HostNode?) : HostNode? => o
+
+[inline]
+def private n_of(o : HostNode?) : int => o.n
+
+[inline]
+def private tag_of(o : HostNode?) : HostTag => HostTag(i = o.n)
+
+[export]
+def target_under_addr(var p : HostNode?) : int? => unsafe(addr(same_node(p).n))
+
+[export]
+def target_under_deref(var p : HostNode?) : int => (*same_node(p)).n
+
+[export]
+def target_under_swizzle(var p : HostNode?) : float => same_node(p).v.x
+
+[export]
+def target_under_as(var p : HostNode?) : int => tag_of(p) as i
+
+[export]
+def target_under_is(var p : HostNode?) : bool => tag_of(p) is i
+
+[export]
+def target_under_safe_as(var p : HostNode?) : int => (tag_of(p) ?as i) ?? -1
+
+[export]
+def target_in_variant_literal(var p : HostNode?) : int {
+    let q = HostTag(i = n_of(p))
+    return q as i
+}
+
+[export]
+def target_in_struct_literal(var p : HostNode?) : int {
+    let q = HostPair(a = n_of(p), b = 1)
+    return q.a + q.b
+}
+
+[export]
+def target_in_fixed_array(var p : HostNode?) : int {
+    let q = fixed_array(n_of(p), 1)
+    return q[0] + q[1]
+}
+
+[export]
+def target_in_array_literal(var p : HostNode?) : int {
+    let q <- [n_of(p), 1]
+    return q[0] + q[1]
+}
+
+[export]
+def target_in_tuple(var p : HostNode?) : int {
+    let q = (n_of(p), 1)
+    return q._0 + q._1
+}
+
+[export]
+def target_in_new(var p : HostNode?) : HostPair? => new HostPair(a = n_of(p))
+
+[export]
+def target_in_verify(var p : HostNode?) : int {
+    verify(n_of(p) == 2)
+    return 1
+}
+
+[test(description = "an [inline] call splices when it sits under addr, a dereference, a swizzle, as, ?as or is, inside a struct, variant, array or tuple literal, under new, or in a verify")]
+def test_inline_fired_under_every_host(t : T?) {
+    ast_gc_guard() {
+        let hosts = fixed_array("target_under_addr", "target_under_deref", "target_under_swizzle",
+            "target_under_as", "target_under_safe_as", "target_under_is",
+            "target_in_struct_literal", "target_in_variant_literal", "target_in_fixed_array",
+            "target_in_array_literal", "target_in_tuple", "target_in_new", "target_in_verify")
+        for (host in hosts) {
+            let b = body_of(t, host)
+            t |> success(!has(b, "same_node(") && !has(b, "n_of(") && !has(b, "tag_of("),
+                "{host} keeps no call: {b}")
+        }
+    }
+}
+
+[test(description = "an [inline] call spliced under addr, a dereference, a swizzle, as, ?as, is, a literal, new or verify computes what the call computed")]
+def test_inline_behavior_under_every_host(t : T?) {
+    var p = unsafe(addr(g_host))
+    t |> equal(*target_under_addr(p), 2)
+    t |> equal(target_under_deref(p), 2)
+    t |> equal(target_under_swizzle(p), 5.0)
+    t |> equal(target_under_as(p), 2)
+    t |> success(target_under_is(p))
+    t |> equal(target_in_struct_literal(p), 3)
+    t |> equal(target_in_fixed_array(p), 3)
+    t |> equal(target_in_array_literal(p), 3)
+    t |> equal(target_in_tuple(p), 3)
+    let made = target_in_new(p)
+    t |> equal(made.a, 2)
+    t |> equal(target_in_verify(p), 1)
+    t |> equal(target_in_variant_literal(p), 2)
+    t |> equal(target_under_safe_as(p), 2)
 }
