@@ -710,6 +710,78 @@ def test_a_goto_from_a_loop_body_to_an_outer_label_numbered_below_the_bodys_labe
     t |> equal(bw(2), 103)
 }
 
+def goto_forward_in_a_block_with_finally_and_a_local(n : int) : int {
+    var r = 0
+    var d = n
+    while (d > 0) {
+        {
+            let c = d * 2
+            r += c
+            if (d == 8) {
+                goto label 1
+            }
+            r += 100
+            label 1:
+            r += 10
+        } finally {
+            d -= 4
+        }
+    }
+    return r
+}
+
+def goto_forward_in_a_block_with_finally_and_two_locals(n : int) : int {
+    var r = 0
+    var d = n
+    while (d > 0) {
+        {
+            let c = d * 2
+            let e = c + 1
+            r += e
+            if (d == 8) {
+                goto label 1
+            }
+            r += 100
+            label 1:
+            r += 10
+        } finally {
+            d -= 4
+        }
+    }
+    return r
+}
+
+[no_jit]
+def computed_goto_in_a_block_with_finally_and_a_local(n : int) : int {
+    var r = 0
+    var d = n
+    while (d > 0) {
+        {
+            let c = d >> 2
+            r += c
+            goto c + 1
+            label 1:
+            r += 10
+            label 2:
+            r += 20
+            label 3:
+            r += 30
+        } finally {
+            d -= 4
+        }
+    }
+    return r
+}
+
+var goto_finally_start = 8
+
+[test(description = "a goto to a label inside a block that has a finally section and declares one or two locals lands on the labelled statement, not on one before it")]
+def test_goto_label_in_a_block_with_finally_and_locals(t : T?) {
+    t |> equal(goto_forward_in_a_block_with_finally_and_a_local(goto_finally_start), 144)
+    t |> equal(goto_forward_in_a_block_with_finally_and_two_locals(goto_finally_start), 146)
+    t |> equal(computed_goto_in_a_block_with_finally_and_a_local(goto_finally_start), 83)
+}
+
 [export]
 def skip_init(n : int) : int {
     if (n > 1) {
@@ -1628,4 +1700,25 @@ def test_loop_without_trailing_return(t : T?) {
     t |> equal(return_only_inside_constant_range(), 5)
     t |> equal(return_before_unreachable_break(1), 1)
     t |> equal(return_before_unreachable_break(0), 2)
+}
+
+def return_or_panic(x : int) : int {
+    if (x > 0) {
+        return 1
+    }
+    panic("return_or_panic: {x} is not positive")
+}
+
+def only_panic(x : int) : int {
+    panic("only_panic: {x}")
+}
+
+var private reach_panic = false
+
+[test(description = "a panic ends its path: a function whose other paths return, or whose body only panics, needs no return after it")]
+def test_panic_ends_path(t : T?) {
+    t |> equal(return_or_panic(3), 1)
+    if (reach_panic) {
+        t |> equal(only_panic(1), 0)
+    }
 }
