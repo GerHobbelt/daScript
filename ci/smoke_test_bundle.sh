@@ -7,10 +7,11 @@
 # a top-level peer of `main.das` was omitted from CMake's install(FILES …)
 # list.
 #
-# Usage:  bash ci/smoke_test_bundle.sh <bundle-root>
+# Usage:  bash ci/smoke_test_bundle.sh <bundle-root> [<c++ compiler>]
 #
 # <bundle-root> is the directory produced by `cmake --install … --prefix <dir>`
-# (contains bin/, daslib/, utils/, modules/, …).
+# (contains bin/, daslib/, utils/, modules/, …). <c++ compiler> compiles the shipped-header
+# row; the check_bundle_smoke target passes the compiler that built the tree.
 #
 # Exit 0 if every check passes; non-zero with a per-check failure log otherwise.
 
@@ -77,6 +78,7 @@ COMPILE_TESTS=(
     "dasllama-cli|utils/dasllama-server/cli.das"
     "dasllama-server-bench|utils/dasllama-server/server_bench.das"
     "daspkg|utils/daspkg/main.das"
+    "daspkg-index-compile|utils/daspkg/index_compile.das"
     "detect-dupe|utils/detect-dupe/main.das"
     "fix-lint-errors|utils/fix-lint-errors/main.das"
     "gen1-to-gen2|utils/gen1-to-gen2/main.das"
@@ -242,7 +244,7 @@ echo "Shipped headers compile:"
 # The scan above sees only daScript/ includes; one translation unit compiled against the bundle's
 # include/ alone reaches every header simulate.h pulls in, wherever it lives. No POSIX c++ on a
 # Windows bundle or a bare box skips the row, as the python3 row does.
-HEADER_CXX="${CXX:-c++}"
+HEADER_CXX="${2:-${CXX:-c++}}"
 if [[ -n "$CPP_SUFFIX" ]] || ! "$HEADER_CXX" --version > /dev/null 2>&1; then
     printf '  %-30s SKIP (no POSIX c++)\n' "simulate.h"
 else
@@ -250,6 +252,24 @@ else
     printf '#include "daScript/simulate/simulate.h"\n' > "$HEADER_TU/tu.cpp"
     run_check "simulate.h" "$HEADER_CXX" -std=c++17 -fsyntax-only -I "$BUNDLE/include" "$HEADER_TU/tu.cpp"
     rm -rf "$HEADER_TU"
+fi
+
+echo
+echo "dasImgui's C++ payload:"
+# A package that binds against dasImgui (dasImguiImplot, dasImguiNodeEditor) includes the
+# module's headers, its generated .inc files and the Dear ImGui headers from the bundle.
+if [[ -d "$BUNDLE/modules/dasImgui" ]]; then
+    for rel in src/cb_dasIMGUI.h src/need_dasIMGUI.h src/dasIMGUI.enum.decl.inc imgui/imgui.h; do
+        if [[ -f "$BUNDLE/modules/dasImgui/$rel" ]]; then
+            printf '  %-52s OK\n' "modules/dasImgui/$rel"
+            PASS=$((PASS + 1))
+        else
+            printf '  %-52s MISSING\n' "modules/dasImgui/$rel"
+            FAIL=$((FAIL + 1))
+        fi
+    done
+else
+    printf '  %-52s SKIP (no dasImgui in the bundle)\n' "modules/dasImgui"
 fi
 
 echo
