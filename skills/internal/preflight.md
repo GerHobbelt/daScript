@@ -132,6 +132,13 @@ Release-modules build -> `cmake --install --prefix ./daslang_bundle --strip` ->
 install-layout gate - run it when touching CMake `install(...)` rules,
 `ci/release_modules.txt`, or module loading.
 
+An `install(DIRECTORY ... PATTERN "<glob>" EXCLUDE)` clause matches without regard to case on
+Windows and with it on Linux, so a glob written for one name can drop another there
+(`REVIEW*.md` also matches `review_md.md`). Exclude one file by an exact-name `REGEX`. A rule
+is checked without a build by copying it into a scratch project (`project(x NONE)`, the tree
+passed as a variable), running `cmake --install --prefix` there, and comparing the installed
+names with the source folder - on Windows and in WSL both.
+
 ## build.yml - build_linux_gcc
 
 gcc with LLVM and GLFW off, two checks, no test run. `Configure: tools disabled` configures the
@@ -172,6 +179,10 @@ Release binaries and shared modules. Separate clone/worktree only:
 cmake -B build-clangcl -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
 cmake --build build-clangcl --parallel
 ```
+
+CI passes the compiler by path, `%VCINSTALLDIR%\Tools\Llvm\x64\bin\clang-cl.exe`: the hosted
+image also has a standalone LLVM on `PATH`, and the STL of a Visual Studio update refuses a
+clang older than the one that update ships (`STL1000`). Do the same on a box with two clangs.
 
 Single file, from a VS dev prompt with clang-cl on PATH
 (mac/WSL: `clang -fsyntax-only -std=c++17 ...`):
