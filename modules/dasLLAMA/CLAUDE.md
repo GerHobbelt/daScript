@@ -18,13 +18,14 @@ Outside the full suite (`DASLLAMA_PARITY_FULL=1`) a model-free test past 30 s en
 as a batch without its verdicts does (`LOST`); `--skip N` resumes at the child the `RESUME` line names, `--test-wall N`
 sets the wall for a run (0 = none) and `--stop-file <path>` shares the stop between a run's boxes. `--suite gpu-kernels`
 is the Vulkan and CUDA device kernel files - no model, no wall; the stocked suite runs them first.
-`--skip-fully-cached` is the development loop's rerun: a child whose program loaded whole from its compile record
-reports the files that passed last time and runs the rest (`tests/CLAUDE.md`).
+A run skips what is unchanged: a child whose program loaded whole from its compile record reports the files that
+passed last time, on this box and in this environment, and runs the rest (`tests/CLAUDE.md`). `--rerun` runs every
+file, and so does the full suite: an arc's final run takes one of them.
 After an edit: `./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed` runs the tests
 the changed files reach, by file: a test file itself, a fixture the tests requiring it, an engine
 module its `MODULE_WITNESSES` row or - a core module - every model-free `llm` file and one
 stocked witness a family and home, and its other areas (`audio | vision | tts | translate | infra`) whole;
-`--area <a,b>` names areas directly. `--category <name>` runs a model category (`TEST_CATEGORIES.md`): when the
+`--area <a,b>` names areas directly; `--area examples` runs the browser examples' smoke tests, which no other run plans. `--category <name>` runs a model category (`TEST_CATEGORIES.md`): when the
 work touches a topic its row names, run it - no other run opens its model files. A changed file in a model suite (decode | mtp | prefill |
 matrix | image) reaches nothing - `--changed` names it; run that suite with `--arm` scoped to the
 change. Before a PR: `skills/internal/dasllama_testing.md` (repo root) says what a PR runs by its

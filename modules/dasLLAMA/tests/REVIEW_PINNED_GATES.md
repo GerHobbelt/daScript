@@ -5,25 +5,25 @@ docs: `../ARCHITECTURE.md`, `../ARCHITECTURE_CELL_BARS.md`. Planned work: `../fo
 
 A cell is one `t |> run` subtest, or a `[test]` function that runs no subtest, and owns the asserts
 of every helper it calls. A file entry opens on a file alone (`` `<file>` must hold ``) and pins
-every cell of that file. A named-cell entry opens on a `[test]` function (`` `<file>`'s `<function>`
-cell must hold ``) and pins every cell that function runs. A pinned test
+every cell of that file. A named-cell entry opens on a `[test]` function, or on a cell function a block's `[test]` runs (`` `<file>`'s `<function>`
+cell must hold ``), and pins every cell that function runs. A pinned test
 cell is a cell an entry pins, in the set before the diff or in the set after it; the pinned set
 alone decides whether a cell is one. A bar is the tolerance a compare accepts; a bar on a compare
 whose two sides the cell computes is never a value an outside source can change, whatever model file
 it was measured on. The pinned set, one entry a line, each with what it must keep holding:
 
 - `test_run_suites.das` must hold the per-PR split (`model-free`, `gpu-kernels`, `stocked`), the folder census, the area
-  tables, the `--exclude` and `--only` filters, the `--batch` chunking and defaults (`child_chunks`,
+  tables (each standing area over the per-PR census, the on-demand `examples` area the `examples` suite's files and none of it), the `--exclude` and `--only` filters, the `--batch` chunking and defaults (`child_chunks`,
   `batch_files`: `per` files a child in order; an area run's image file, a `cant_` / `failed_` / `invalid_` file and a tier
   contract file alone, the files around it in one batch), the batch dry run (a batch child's `START` line carrying `--together`,
   `--batch 1` one `--test` child a file), the test wall (`wall_seconds_in`, `log_wall_line`, a walled run's `LOST` stop with no `RETRY`, the `--skip` resume), the reach plan behind `--changed` -
-  which test files each kind of changed path runs, every `MODULE_WITNESSES` row and
+  which test files each kind of changed path runs (an on-demand area's file for its own change alone), every `MODULE_WITNESSES` row and
   `LLM_CORE_WITNESSES` naming only census files, and every witness row's module existing with a
   `MODULE_AREAS` row that holds `llm` -, the children's module-cache folder, the model files a
   run names that its models directory lacks (the `MISSING` lines), the image reap behind
   `--reap-images` and its gate, the K/V start `--poison-kv` hands the children, the `options persistent_heap` line of the
   `stocked` files, the model categories and families, the `--category` run, a child's `--run-env` filters, the forced tune file,
-  the `--skip-fully-cached` hand-off (`pass_stamp`'s inputs, the flag and stamp a flagged run's children alone carry).
+  the skip of what passed (`pass_stamp`'s inputs, the environment among them; the flag and stamp every run's children carry but a `--rerun`'s and the full suite's; the `REPORT` count of files not run), a media run's heap setting, the children's scratch folder.
 - `test_facade_docs.das`'s `test_program_roots` cell must hold the `ROOT_DIRS` sweep, `options stack = 524288` and the prefill intent.
 - `test_env_registry.das` must hold the `../ENVIRONMENT.md` knob contract.
 - `test_model_specs.das` must hold `../performance/model_specs.das`'s model-set table, `spec_by_file` answering by the
@@ -210,7 +210,7 @@ it was measured on. The pinned set, one entry a line, each with what it must kee
   names in dispatch order, and `pocket_gpu_stats` panicking on a name it does not list.
 - `test_tts_pocket.das`'s `test_pocket_q8_file` cell must hold the published file's tensor
   formats against the f16 file's load-time quants.
-- `test_tts_pocket.das`'s `test_pocket_parity` cell must hold, on the f32 CPU lane against the English oracle's dumps
+- `test_tts_pocket.das`'s `test_pocket_parity` cell (on the file's pocket-tts-en block) must hold, on the f32 CPU lane against the English oracle's dumps
   (`oracle_dir()`), the codec decoder at `CODEC_BAR`, and on the first two voiced cases the prompt trim at `TRIM_BAR`
   - a clip with one kept sample moved landing outside it - the codec encoder at `ENCODER_BAR` with the trimmed clip's
   frame count, and the voice state's K/V rows at `FRAME_BAR` with the prompt the BOS row plus the frames.
@@ -221,35 +221,35 @@ it was measured on. The pinned set, one entry a line, each with what it must kee
   the same file under `Q8_FILE_BAR`; the kq lane against the exact lane under `KQ_EXACT_BAR`; the flow head on its
   Q8_0 route against the oracle's frames under `KQ_HEAD_BAR`; the stored roster voice against the reference encoder;
   and a clone over a roster name keeping the roster at 19 voices and speaking.
-- `test_tts_pocket.das`'s `test_pocket_quiet_floor` cell must hold the served lane's quiet floor against the f32 lane's.
+- `test_tts_pocket.das`'s `test_pocket_quiet_floor` cell (on the file's pocket-tts-en-kq block) must hold the served lane's quiet floor against the f32 lane's.
 - `test_tts_pocket.das`'s `test_pocket_small_models` cell must hold, for each `SMALL` row's published file, the
   19-voice English roster and the four character replacements its config carries, as the reference build's config
   lists them, each seat serving, or declining with the `shape` reason, as that row's seat columns say, and a low-rank
   text table kept low-rank.
-- `test_whisper.das`'s `test_canary_qwen_oracle` cell, an external-reference compare, must hold
-  the forced walk over `../harness/canary_qwen_expected.tsv`'s ids within `CN_TIE_BAR` of our
-  argmax at every step of its three clips, on the CPU chain and on the GPU tower that serves canary's default lane (the
-  encoder minted on that lane in that tower's flavor, each walk counted as a device encode), its control the
-  same walk fed each id one step early with the oracle id outside the bar at every step that input
-  moved, and the greedy ids equal to the oracle's up to the first tie.
+- `_audio_asr_cells.das`'s `test_canary_qwen_oracle` and `canary_oracle_device_walk` cells (run under
+  `test_audio.das`'s Canary blocks), an external-reference compare, must hold the forced walk over
+  `../harness/canary_qwen_expected.tsv`'s ids within `CN_TIE_BAR` of our argmax at every step of its three clips, on the
+  CPU chain and on the GPU tower that serves canary's default lane (the encoder minted on that lane in that tower's
+  flavor, each walk counted as a device encode), its control the same walk fed each id one step early with the oracle
+  id outside the bar at every step that input moved, and the greedy ids equal to the oracle's up to the first tie.
 - `test_nmt.das`'s `test_nmt_spm` cell, an external-reference compare, must hold the model-file
   tokenizer id for id against `nmt_oracle/<dir>/`'s `tokens.json` source ids and `spm_edge.json` on
   every stocked student, its control the charsmap dropped spelling the normalizer fixture apart.
-- `test_nmt.das`'s `test_nmt_exact_lane` cell, an external-reference compare, must hold every tapped
+- `test_nmt.das`'s `test_nmt_exact_lane` cell (on each student's block, its f32 form), an external-reference compare, must hold every tapped
   stage of the exact lane under the oracle's own tokens within `STAGE_BAR` (1e-4 of the stage's
   largest magnitude) of the `.npy` dumps, the element counts equal, a displaced source token landing
   the last encoder layer outside the bar; and the free run at `EXACT_LINES_FLOOR` (28 of 30) lines
   of `tokens.json`'s ids, the lines fed the next line's source under it.
-- `test_nmt.das`'s `test_nmt_q8_lane` cell, an external-reference compare, must hold the q8 lane at
+- `test_nmt.das`'s `test_nmt_q8_lane` cell (on each ru/en base-memory student's block: its q8 form, the classifier-zeroed form's `q8_cls_zeroed_lane`, and their compare `q8_against_zeroed` after the block), an external-reference compare, must hold the q8 lane at
   `Q8_LINES_FLOOR` (25 of 30) lines of `tokens.json`'s ids on the ru/en base-memory pairs, the same
   file with its classifier's Q8_0 copy zeroed moving every line and falling under the floor.
-- `test_tts_g2p_ru.das`'s `test_ru_stress_encoder` cell, an external-reference compare, must hold, on the 20 sentences of
+- `test_tts_g2p_ru.das`'s `test_ru_stress_encoder` cell (on the file's ru-stress-rubert-base block, a form each), an external-reference compare, must hold, on the 20 sentences of
   `tts_oracle/ru_stress/`, the piece ids the dumps' own, the last hidden state within `F32_BAR` on the f32 lane and
   `Q8_BAR` on the q8 lane, the head's logits within the lane's logit bar and the f32 lane's every pick the reference's,
   each lane with the word's pieces as `[UNK]` landing outside both bars.
-- `test_tts_g2p_ru.das`'s `test_ru_stress_api` cell must hold the word finder on the manifest's span and the catalog's
+- `test_tts_g2p_ru.das`'s `test_ru_stress_api` cell (on the file's ru-stress-rubert-base block, its f32 form) must hold the word finder on the manifest's span and the catalog's
   mask the manifest's for every case, the batch picks bit for bit the single picks, and a maskless pick on the largest logit.
-- `test_tts_kokoro.das`'s `test_kokoro_ru_mixed_script` cell must hold the facade's phonemes of a text with Latin runs
+- `test_tts_kokoro.das`'s `test_kokoro_ru_mixed_script` cell (on the file's kokoro-ru block) must hold the facade's phonemes of a text with Latin runs
   around two homographs to the context pass's marking of the normalized text, the Latin runs spliced after, the pack's
   marking another string; and with no context model, the pack's marking, the same whether the splice runs first or last.
 
@@ -280,7 +280,7 @@ replacement's output to the deleted assert's bound or tighter, with its control,
 testing the replacement, or names in the old cell's pinned-set entry the pinned cell that already
 asserts the replacement's output to that bound.**
 
-**A diff that adds a cell or an assert whose expected value the cell does not compute from its own
+**A diff that adds a cell or an assert - a cell moved whole, its asserts unchanged, is not added - whose expected value the cell does not compute from its own
 input, and that an outside source can change while no sha, row or tag in this repository changes,
 adds the cell to the pinned set in the same change.** Such a value is a literal or a copied
 condition restating that source, or a read of a file under `models_dir()` that the cell does not

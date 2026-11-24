@@ -13,8 +13,9 @@ require dasllama/dasllama_core   // kernel_report, prepared_image_alignment: a h
 require dasllama/dasllama_vad   // load_vad_model, vad_probs_cpu: the load from bytes
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require _image_memory   // read_page_aligned, zero_bytes: a host's own copy of the bin
-require _model_form   // ModelForm and its pure parts: the load-once forms' knobs, names and pairing
+require _model_form   // ModelForm and its pure parts: the load-once forms' knobs, names and pairing; served_forms
 require strings   // find: a refusal's words
+require daslib/strings_boost   // join: a block's loads and forms as one line
 require math
 
 // The SPIR-V dump differ (harness/vk_spv_diff.das) - the identity gate every kernel fold's
@@ -27,8 +28,8 @@ def private dump_of(stamps : table<string; array<uint8>>) : table<string; array<
 [test(description = "`diff_dumps` bins stamps into same, moved (byte or length change), appeared and vanished in name order, and `dumps_identical` passes only two non-empty dumps whose every stamp matches")]
 def test_vk_spv_diff_bins(t : T?) {
     t |> run("the differ bins every stamp: identical, moved, appeared, vanished - sorted by name") @(t : T?) {
-        var base <- dump_of({ "b_cls_spv" => [uint8(1), uint8(2), uint8(3)], "a_cls_spv" => [uint8(9)], "gone_cls_spv" => [uint8(4), uint8(4)], "len_cls_spv" => [uint8(7), uint8(7)] })
-        var fresh <- dump_of({ "b_cls_spv" => [uint8(1), uint8(2), uint8(3)], "a_cls_spv" => [uint8(8)], "new_cls_spv" => [uint8(5)], "len_cls_spv" => [uint8(7), uint8(7), uint8(7)] })
+        var base <- dump_of({ "b_cls_spv" => [1u8, 2u8, 3u8], "a_cls_spv" => [9u8], "gone_cls_spv" => [4u8, 4u8], "len_cls_spv" => [7u8, 7u8] })
+        var fresh <- dump_of({ "b_cls_spv" => [1u8, 2u8, 3u8], "a_cls_spv" => [8u8], "new_cls_spv" => [5u8], "len_cls_spv" => [7u8, 7u8, 7u8] })
         let d <- diff_dumps(base, fresh)
         t |> equal(d.same, ["b_cls_spv"], "the byte-identical stamp is the one whose every byte matches")
         t |> equal(d.moved, ["a_cls_spv", "len_cls_spv"], "a changed byte and a changed length both read as moved, in name order")
@@ -37,8 +38,8 @@ def test_vk_spv_diff_bins(t : T?) {
         t |> success(!dumps_identical(d, length(base), length(fresh)), "the verdict fails on any moved, appeared or vanished stamp")
     }
     t |> run("the verdict passes only two non-empty dumps whose every stamp matches") @(t : T?) {
-        var base <- dump_of({ "a_cls_spv" => [uint8(1)], "b_cls_spv" => [uint8(2), uint8(3)] })
-        var fresh <- dump_of({ "b_cls_spv" => [uint8(2), uint8(3)], "a_cls_spv" => [uint8(1)] })
+        var base <- dump_of({ "a_cls_spv" => [1u8], "b_cls_spv" => [2u8, 3u8] })
+        var fresh <- dump_of({ "b_cls_spv" => [2u8, 3u8], "a_cls_spv" => [1u8] })
         let d <- diff_dumps(base, fresh)
         t |> equal(d.same, ["a_cls_spv", "b_cls_spv"], "both stamps match")
         t |> success(dumps_identical(d, length(base), length(fresh)), "two matching dumps pass")
@@ -331,4 +332,160 @@ def test_model_form_account(t : T?) {
     var dev_alone = device_form()
     dev_alone.alone = true
     t |> success(!alone_pass_of(dev_alone, plain), "the control: a device pass is no CPU load's")
+}
+
+var private g_once_live = 0   //! the fake models a load made that no drop has taken back
+var private g_once_loads : array<string>   //! each load's `<path>|<form>`, in order
+
+//! a fake model: the form it was loaded as, alive until its finalizer runs
+struct private OnceModel {
+    form : string
+    live : bool
+}
+
+def private finalize(var m : OnceModel) {
+    if (m.live) {
+        g_once_live--
+        m.live = false
+    }
+}
+
+def private once_form(path, form : string) : OnceModel {
+    g_once_live++
+    g_once_loads |> push("{path}|{form}")
+    return OnceModel(form = form, live = true)
+}
+
+var private g_once_stages : array<string>   //! each staged read's `<path>|<key>`, in order
+
+//! a fake staged read: the marks the forms minted from it wrote into it
+struct private OnceStaging {
+    marks : array<string>
+}
+
+//! the staged read a form of the fake file mints from: none for `img`, `k2` for `c`, `k1` for the rest
+def private once_stage_key(form : string) : string => form == "img" ? "" : (form == "c" ? "k2" : "k1")
+
+def private once_stage(path, key : string) : OnceStaging {
+    g_once_stages |> push("{path}|{key}")
+    return OnceStaging(marks <- ["read"])
+}
+
+//! a fake model minted from its own staging, which it marks: `form` carries every mark the staging held
+def private once_staged_form(path, form : string; var stg : OnceStaging) : OnceModel {
+    g_once_live++
+    stg.marks |> push(form)
+    g_once_loads |> push("{path}|{join(stg.marks, "+")}")
+    return OnceModel(form = form, live = true)
+}
+
+//! a family's account of its forms: `gone` is one this box cannot serve
+def private once_form_why(form : string) : string => form == "gone" ? "no device for it" : ""
+
+//! a block's gate over a file of the test's own: a loud skip on the handle where the file is absent
+def private once_gate(t : T?; path : string) : bool {
+    return true if (stat(path).is_valid)
+    t |> skip("{path} not present")
+    return false
+}
+
+[test(description = "A staged block's loop (`staged_once_at`) reads a file once a key - again where another key's form came between - hands each form its own copy of that read, so one form's edit reaches no other's, and hands a form with no key no staging; `either_why` and `metal_build_why` answer a seat's reason")]
+def test_staged_once_block(t : T?) {
+    let root = test_temp_dir()
+    g_once_live = 0
+    g_once_loads |> clear()
+    g_once_stages |> clear()
+    let path = path_join(root, "once_stub.model")
+    t |> success(fwrite(path, "a stub, never read"), "the stub file is written")
+    var alive : array<int>
+    let ran = staged_once_at(t, "infra", "once_stub.model", path, ["a", "b", "img", "c", "d"], @@once_gate, @@once_stage_key, @@once_stage, @@once_staged_form) $(var m; form) {
+        alive |> push(g_once_live + (m.form == form ? 0 : 100))
+    }
+    t |> success(ran, "the call answers true")
+    t |> equal(join(g_once_stages, " "), "{path}|k1 {path}|k2 {path}|k1", "one staged read a key, again where another key's form came between")
+    t |> equal(join(g_once_loads, " "), "{path}|read+a {path}|read+b {path}|img {path}|read+c {path}|read+d", "each form's staging is the read plus its own mark: no form's edit reaches another's, and a form with no key gets none")
+    t |> equal(join(alive, " "), "1 1 1 1 1", "each cell sees its form's model, one alive at a time")
+    t |> equal(g_once_live, 0, "no model is alive after the call")
+    t |> equal(either_why("", "the second seat's reason"), "", "a form the first seat serves lacks nothing")
+    t |> equal(either_why("no first seat", "the second seat's reason"), "the second seat's reason", "else it lacks what the second seat does")
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        t |> equal(metal_build_why(), "", "a das_metal build lacks nothing for the Metal home's cells")
+    } else {
+        t |> equal(metal_build_why(), "das_metal not present", "a build without das_metal says so")
+    }
+    delete alive
+}
+
+[test(description = "A load-once block's loop (`model_once_at`, which `with_model_once_at` wires to the models' gate): behind a gate that finds no file it skips on the handle, loads nothing, runs no cell and answers false; over a present file and three forms it loads once a form, in the list's order, from the file's path, hands the cells each form's own model, holds exactly one model alive inside every cells call and none after the call, and answers true. A block's form list through `served_forms`: a form the family's account gives a reason for is one skipped cell of its own, named the tag, the form and the reason, and is left out of the list, the others kept in order; a list the box serves whole comes back whole with no cell")]
+def test_model_once_block(t : T?) {
+    let root = test_temp_dir()
+    t |> run("an absent file: the gate's skip, no load, no cell, false") @(t : T?) {
+        g_once_live = 0
+        g_once_loads |> clear()
+        var skips = 0
+        var cells = 0
+        var p = new T("probe", ref_time_ticks(), false)
+        unsafe {
+            p.onSkipNow <- @capture(& skips)() {
+                skips++
+            }
+        }
+        let ran = model_once_at(p, "infra", "once_absent.model", path_join(root, "once_absent.model"), ["a", "b"], @@once_gate, @@once_form) $(var m; form) {
+            cells += m.form == form ? 1 : 2
+        }
+        unsafe {
+            delete p
+        }
+        t |> success(!ran, "the call answers false")
+        t |> equal(skips, 1, "the gate skipped on the handle, once")
+        t |> equal(length(g_once_loads), 0, "the loader is never invoked")
+        t |> equal(cells, 0, "no cell runs")
+    }
+    t |> run("a present file, three forms: a load a form in order, each form's own model, one alive at a time, none after") @(t : T?) {
+        g_once_live = 0
+        g_once_loads |> clear()
+        let path = path_join(root, "once_stub.model")
+        t |> success(fwrite(path, "a stub, never read"), "the stub file is written")
+        var seen : array<string>
+        var alive : array<int>
+        let ran = model_once_at(t, "infra", "once_stub.model", path, ["a", "b", "c"], @@once_gate, @@once_form) $(var m; form) {
+            seen |> push("{form}={m.form}")
+            alive |> push(g_once_live)
+        }
+        t |> success(ran, "the call answers true")
+        t |> equal(join(g_once_loads, " "), "{path}|a {path}|b {path}|c", "one load a form, in the list's order, from the file's path")
+        t |> equal(join(seen, " "), "a=a b=b c=c", "the cells see each form's own model")
+        t |> equal(join(alive, " "), "1 1 1", "exactly one model is alive inside every cells call")
+        t |> equal(g_once_live, 0, "no model is alive after the call")
+        delete seen
+        delete alive
+    }
+    t |> run("a form the box cannot serve: a skipped cell of its own, left out of the list") @(t : T?) {
+        var cells : array<string>
+        var skips = 0
+        var p = new T("probe", ref_time_ticks(), false)
+        unsafe {
+            p.onRun <- @capture(& cells, & skips)(name : string; cell : RunT) {
+                cells |> push(name)
+                var sub = new T(name, ref_time_ticks(), false)
+                sub.onSkipNow <- @capture(& skips)() {
+                    skips++
+                }
+                invoke(cell as lmd1, sub)
+                delete sub
+            }
+        }
+        var inscope served <- served_forms(p, "once.model", ["a", "gone", "b"], @@once_form_why)
+        t |> equal(join(served, " "), "a b", "the forms the box serves, in the list's order")
+        t |> equal(join(cells, " | "), "once.model, the gone form: no device for it", "the form it cannot serve is one cell, named the tag, the form and the reason")
+        t |> equal(skips, 1, "and that cell skipped")
+        cells |> clear()
+        var inscope whole <- served_forms(p, "once.model", ["a", "b"], @@once_form_why)
+        t |> equal(join(whole, " "), "a b", "the control: a list the box serves whole comes back whole")
+        t |> equal(length(cells) + skips, 1, "with no cell and no further skip")
+        unsafe {
+            delete p
+        }
+        delete cells
+    }
 }

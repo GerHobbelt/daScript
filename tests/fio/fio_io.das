@@ -17,12 +17,7 @@ require daslib/fio
 let BIG = int64(0x80000000) + 65536l   // just past the int32 wrap
 let PROBE_STEP = int64(0x2000000)      // spot-check every 32 MiB — full compare would double the cost
 
-// portable probe path: temp_directory + path_join (cwd as a last resort — never a bare "/name")
-def private big_io_path(name : string) : string {
-    var terr : string
-    let tmp = temp_directory(terr)
-    return path_join(empty(tmp) ? "." : tmp, name)
-}
+def private big_io_path(name : string) : string => path_join(test_temp_dir(), name)
 
 [test(description = "long_fwrite, long_fread and fseek work past 2 GiB, while the int32 fwrite and fread panic there", timeout = 1200)]
 def test_big_write_read(t : T?) {
@@ -33,6 +28,7 @@ def test_big_write_read(t : T?) {
     t |> run("long_fwrite/long_fread past 2 GiB") @@(t : T?) {
         let path = big_io_path("das_big_io_test.bin")
         var buf : array<uint8>
+        buf |> reserve(BIG)
         buf |> resize(BIG)
         for (k in range64(0l, BIG / PROBE_STEP)) {
             buf[k * PROBE_STEP] = uint8(k + 1l)
@@ -44,9 +40,9 @@ def test_big_write_read(t : T?) {
         }
         t |> equal(int64(stat(path).size), BIG)   // pre-fix: garbage-padded file, wrong size
         for (k in range64(0l, BIG / PROBE_STEP)) {
-            buf[k * PROBE_STEP] = uint8(0)
+            buf[k * PROBE_STEP] = 0u8
         }
-        buf[BIG - 1l] = uint8(0)
+        buf[BIG - 1l] = 0u8
         fopen(path, "rb") $(f) {
             t |> success(f != null)
             t |> equal(f |> long_fread(buf), BIG)
@@ -61,6 +57,7 @@ def test_big_write_read(t : T?) {
     t |> run("int32 fwrite/fread panic past 2 GiB") @@(t : T?) {
         let path = big_io_path("das_big_io_panic.bin")
         var buf : array<uint8>
+        buf |> reserve(BIG)
         buf |> resize(BIG)
         var wrote_panicked = false
         fopen(path, "wb") $(f) {
@@ -91,7 +88,7 @@ def test_big_write_read(t : T?) {
         fopen(path, "wb") $(f) {
             t |> success(f != null)
             fseek(f, pos, seek_set)
-            f |> fwrite(uint8(7))
+            f |> fwrite(7u8)
             t |> equal(ftell(f), pos + 1l)   // pre-fix on Windows: 32-bit ftell truncates
         }
         t |> equal(int64(stat(path).size), pos + 1l)

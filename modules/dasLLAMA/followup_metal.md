@@ -712,7 +712,7 @@ on kokoro across the four parts), which a model load could take off the first sy
 the kokoro decode seat's 111 ms, two thirds of its sentence - the generator's ten stages of
 Snake blocks at 512 channels, where a wider N tile or the AdaIN pass folded into the conv's X
 loader are the A/Bs. The served-lane synthesis cell (`tests/_tts_parity.das`,
-`tts_gpu_synthesis`) gates counters and sample counts and logs its sample-wise waveform figure
+`tts_gpu_synthesis_lane`) gates counters and sample counts and logs its sample-wise waveform figure
 without a bar; a phase-insensitive instrument - a per-window spectral compare tolerant of one
 frame of shift - would gate the served lane end to end. Pocket TTS rides the tower in three seats
 (`ARCHITECTURE_GPU_TOWER_POCKET.md#tower-pocket-codec` and `ARCHITECTURE_GPU_TOWER_POCKET.md#tower-pocket-frames`); what its frame loop still costs is the
@@ -879,7 +879,8 @@ Each pair below differs on the one axis named, and the fold is behavior-neutral 
 - **The inline media turn.** `render_prompt_media` (with `text_before`) and `render_user_spans` render the same
   turn as a head and tail pair and as one position stream (`dasllama/dasllama_chat.das`); the first becomes the
   second with one mark, split at the id run. The single-chat media turn then takes the text renderer's arms
-  (displaced tool results, the open-turn close): `test_vision_chat.das`'s render cells are the check.
+  (displaced tool results, the open-turn close): the render cells of `tests/_vision_chat_cells.das`, run from each
+  vision family's decoder block (`test_gemma3v.das`, `test_gemma4v.das`, `test_qwen25v.das`, ...), are the check.
 - **The per-layer input's gate.** `ple_pre_prefill_pad_gated` and `ple_pre_prefill_gated` differ on the id source
   (`dasllama/dasllama_common.das`); one gate reads an empty token range as the padding token and keeps the CPU's
   one-gather pad arm.

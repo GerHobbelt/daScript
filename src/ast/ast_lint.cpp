@@ -1320,6 +1320,7 @@ namespace das {
         "log_aot",                      Type::tBool,
         "log_infer_passes",             Type::tBool,
         "log_require",                  Type::tBool,
+        "log_compile_dag",              Type::tBool,
         "log_generics",                 Type::tBool,
         "log_mn_hash",                  Type::tBool,
         "log_gmn_hash",                 Type::tBool,
@@ -1339,6 +1340,7 @@ namespace das {
     // language
         "always_export_initializer",    Type::tBool,
         "infer_time_folding",           Type::tBool,
+        "promote_folded_int_constants", Type::tBool,
         // disable_run registered via its CodeOfPolicies field
         "indenting",                    Type::tInt,
         "no_unsafe_uninitialized_structures", Type::tBool,

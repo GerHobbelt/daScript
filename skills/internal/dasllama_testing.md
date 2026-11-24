@@ -9,7 +9,8 @@ tests; `modules/dasLLAMA/tests/CLAUDE.md` says how the runner works, and
 - **Intermediate** - the default: a PR inside an arc, or one outside any arc. It tests
   what its change can realistically break, and nothing else.
 - **Final** - the PR that closes an arc. It runs everything, on the change of the arc's PRs
-  together.
+  together - every file, by `run.das --rerun` or the full suite: a plain run reports an
+  unchanged file from its last pass and does not run it.
 
 The PR body's Validation section opens with the kind: `Kind: intermediate PR of the <arc>
 arc.` (`Kind: intermediate PR, no arc.` outside one) or `Kind: final PR of the <arc> arc.`
@@ -100,7 +101,8 @@ arms that exercise that purpose, and applies these rules.
    compares, not the rig; and where the output must not move, REVIEW_TTS's PCM-hash
    compare stands in for the rig.
 
-`run.das -- --changed` plans by reach, so a core-module change plans every area. On an
+`run.das -- --changed` plans by reach, so a core-module change plans every standing area (the
+on-demand `examples` area is planned for no engine change). On an
 intermediate PR narrow it with `--changed --only <substr,...>` (the runner names each kept
 file on an `ONLY` line), or run the RUN list's areas alone with `--area <a,b>` in place of
 `--changed`; a RUN entry in a model suite runs as `--suite <name> --arm <arms>`.

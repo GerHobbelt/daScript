@@ -14,7 +14,7 @@ full-suite run turns a one-arm fix into an afternoon.
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite model-free --test-wall 0     # one [test] function's wall in seconds for this run, on any suite; 0 = no wall; the REPORT carries it
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --stop-file /shared/STOP   # a marker the boxes of one run share (a fleet's two homes): the box that stops at a wall writes it, and a run that finds it starts no further child
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed [--base origin/master]   # the per-PR run on a box with models, and after an edit: the files the changed paths reach
-./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite stocked           # every model-gated file, no --arm; a core-module change reaches every one of them through --changed
+./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite stocked           # every per-PR model-gated file, no --arm; a core-module change reaches every one of them through --changed
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite stocked --exclude <file>   # the iteration form - drops a file the change does not reach
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite gpu-kernels       # the extended model-free pass - the Vulkan and CUDA device kernel files: no model and no test wall. On a box you keep it costs the tests' own work and no compile, because the GPU driver caches every kernel it compiled, and nothing where no device answers: run it beside model-free. Only a box that never ran it pays the driver's first compile of every kernel. The stocked suite runs these files first
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite wasm              # the kernel files with a wasm seat, as one wasm64 release under node; takes emcc, node and the wasm64 archives
@@ -23,13 +23,16 @@ DASLLAMA_GPU=1 DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das
 DASLLAMA_GPU=1 DASLLAMA_CUDA=1 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area audio --only audio,whisper,gigaam,rnnt,vad   # the CUDA home's audio run: the files holding the audio families' discrete-home cells (each family on the CUDA home by its `CUDA_AUDIO_FAMILIES` row)
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --changed --poison-kv             # every child's K/V caches start as NaN (DASLLAMA_KV_INIT=poison): a read of a row no store wrote reds its cell; each session touches its whole cache, so the run's memory is not the product's
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area audio            # one area: audio | vision | tts | translate | llm | infra (comma list)
-./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area llm --skip-fully-cached   # the development loop's rerun: a file whose program loaded whole from its compile record and whose last run on this box, over the same model files, passed is reported from that pass, not run
+./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area examples         # the browser examples' smoke tests (storyteller, storywish, parrot, interpreter): on demand - no other run takes them
+./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --area llm --rerun   # every file: without --rerun a file whose program loaded whole from its compile record and whose last run on this box, over the same model files and environment, passed is reported from that pass, not run
 ./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite model-free --batch 1    # one child a file (the default is the whole suite in one child on this suite and ten a child on any other run, compiled as one program: the engine parsed and JIT'd once a batch)
 ```
 
 An AREA is what someone working on audio, vision, TTS, the LLM engine or the tooling runs after an
 edit: every model-free and stocked file of the area (`area_tests` in `run.das`, a file may sit in
-two) plus the `image` suite's arms the area owns (`area_image_arms`; the `gemma` arm - the E2B
+two). The `examples` area is on demand (`ON_DEMAND_AREAS`): its four files - each spawns a browser
+example under a window - are the `examples` suite's and sit in neither per-PR suite, `--changed` plans
+them for no engine module and no fixture (`standing_areas`, `tests_requiring`), and a run takes them when `--area examples` names them, or when `--changed` finds one of the four files itself changed. A standing area takes its files plus the `image` suite's arms the area owns (`area_image_arms`; the `gemma` arm - the E2B
 image round-trip - belongs to no area, because as an `--arm` substring it would drag every other
 `gemma*` arm along; reach it with `--suite image --arm gemma`). `--changed` plans by file from
 `git diff --name-only <base>` (`--base`, default `origin/master`; a base git cannot resolve is
@@ -42,7 +45,7 @@ and the `LLM_CORE_WITNESSES`, one stocked witness a family and home, the codec r
 form, the segmented window, the CPU chains; `benchmarks/`'s `.das` the bench rows' files (`BENCH_WITNESSES`, the
 facade file's `test_pp_rows_capacity` among them); the
 checked-in `models/` weights `audio` whole; any non-`.das` file - `run.das` included -,
-`performance/` and `harness/` `infra` whole; any other path under the module every area, `llm` as
+`performance/` and `harness/` `infra` whole; any other path under the module every standing area, `llm` as
 the core. Each path prints as a `CHANGED path -> ...` line, the `PLAN` line counts the files and
 says when the core changed, and a changed model-suite file prints a hint instead, because its arms
 are the caller's to scope. A core change is the per-edit gate only: the whole stocked set
@@ -161,7 +164,7 @@ file's context, so a batch-mate requiring the engine core brings the Vulkan home
 "unset" seats, a shell's load with no decline) holds only alone. For the same reason no test file or fixture sets a
 knob or a pin at `[init]` - every module's `[init]` runs in every batch-mate's context - and a file's cells pin what
 they need (a codec pin around the cells, `set_pf_window_rows_pin`, `vk_force_coopmat_mode`, a tier want, a
-fixture's context cap beside its load) at the top of each `[test]` (`REVIEW_FILES.md`). A red that appears only under `--batch` names that test, not the batch. `--skip-fully-cached` hands every child dastest's flag of that name and a `--pass-stamp` (`pass_stamp`: the box's CPU, and the size and time of every model file the child opens - what a pass rests on and the child's compile record does not see): a child whose program loads whole from its record reports each file that passed last time as `CACHED` and runs the others, and where every file is cached it neither links the JIT nor loads a model. The record is one a child, so an edit to any file of a child - or to a module one of them requires - runs every file of that child again. On Linux every child runs with `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`: glibc
+fixture's context cap beside its load) at the top of each `[test]` (`REVIEW_FILES.md`). A red that appears only under `--batch` names that test, not the batch. Every run but a `--rerun` and the full suite's (`skips_cached`) hands every child dastest's `--skip-fully-cached` and a `--pass-stamp` (`pass_stamp`: the box's CPU, the environment the child runs under - its command line's prefix and every declared knob the environment sets, `env_set_knobs`, so a pass on one GPU home is none on another - and the size and time of every model file the child opens: what a pass rests on and the child's compile record does not see): a child whose program loads whole from its record reports each file that passed last time as `CACHED` and runs the others, and where every file is cached it neither links the JIT nor loads a model. The record is one a child, so an edit to any file of a child - or to a module one of them requires - runs every file of that child again. On Linux every child runs with `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`: glibc
 parks each late-loaded module's thread-local block in a 512-byte surplus, and `LLVM.dll`, a shared module (dasHV,
 which the server tests require) and the NVIDIA Vulkan driver's three libraries overrun it together - the driver's
 `vkCreateInstance` then fails for the rest of the process with `ERROR_INCOMPATIBLE_DRIVER`, whatever the order
@@ -1517,8 +1520,8 @@ the token flips logged, the counters proving every chunk's blocks and conv stem 
 driver pinned off for the legs, then the encoder's rows over the first chunk three ways against the
 exact model minted in memory at the audio bar, with the input poison - a q8 encoder minted with half
 its blocks' GEMM planes zeroed, through the device chain, must EXCEED the bar; then the exact encoder's lane,
-`whisper_exact_lane_twin` - the f32-encoder q8-decoder pair's CPU image against the f16-encoder image of the serving home, the rows over
-`exact_lane_served_at` at `TWIN_F16_WHISPER_REL_L2` (the bin's f16-table GELU amplifies the f16 lane's rounding over turbo's
+the f32-encoder q8-decoder pair's CPU image against the f16-encoder image of the serving home, each a form whose legs keep the rows
+(`exact_lane_cpu_leg`, `exact_lane_dev_leg`, `exact_lane_poison_leg`), held at `TWIN_F16_WHISPER_REL_L2` (the bin's f16-table GELU amplifies the f16 lane's rounding over turbo's
 blocks past the shared bar) and jfk transcribed to the same text on each, every window's encoder rows handed to the decoder device
 to device), and in `test_audio.das`
 the three-way twins - the exact f32 tower on the CPU the reference, the q8 tower on the CPU q8
@@ -1533,21 +1536,21 @@ of the Metal blocks cell), `test_gemma4a_discrete_twin` (the E2B and E4B audio e
 the same residency (the scratch regrown under it) and on a fresh residency after a shutdown, and
 both running their fronts on the device (gemma4a's whole chunk, canary's front) beside the blocks,
 so the bar covers the front chains too - the front counter (`convs`) asserted beside the block
-counters, and an exact-lane leg serving the family's exact flavor on the device (`exact_flavor_leg` in `_tower_twin.das`, on
-the f16 flavor - the GEMM set as halfwords, f32 accumulation - over `exact_lane_served_at`: the CPU exact chain against the
+counters, and an exact-lane leg serving the family's exact flavor on the device (`ExactFlavorKept` in `_tower_twin.das`, on
+the f16 flavor - the GEMM set as halfwords, f32 accumulation - a form a leg, held by `exact_flavor_held`: the CPU exact chain against the
 device's at `TWIN_EXACT_REL_L2_VK`, the flavor with its middle blocks' GEMM rows zeroed exceeding the bar; the whisper-class
-towers' `blocks_exact_leg` counting the stem and the projector tail on both device encodes, canary's and parakeet's
-`fc_exact_lane_leg` the front on both, gemma4a's the chunk front); `test_qwen3a_vulkan_front` (the Qwen3-ASR bf16 mmproj over jfk): the device mel against
+towers' `aud_exact_held` counting the stem and the projector tail on both device encodes, canary's and parakeet's
+`fc_exact_lane_held` the front on both, gemma4a's the chunk front); `test_qwen3a_vulkan_front` (the Qwen3-ASR bf16 mmproj over jfk): the device mel against
 the CPU mel within 1e-3, its counter (`mels`) asserted and no decline counted, then window 0 and
 the clip's shorter tail window three ways through `qwen3a_encode` on one residency - the second
 window has fewer chunks than the scratch holds - the rows leg fed the device mel, the soft-token
 rows at the twin bar, the conv counter proving the front served every chunk, the encode counter
 the block loop and the tail counter the projector once on the device leg and on neither knob-off leg, and the input poison (a q8 tower with zeroed blocks through the device chain must
-exceed the bar), then window 0's exact lane (`q3a_exact_leg` over `exact_flavor_leg`: the CPU image over the CPU mel against
+exceed the bar), then window 0's exact lane (`ExactFlavorKept` on the f32 forms: the CPU image over the CPU mel against
 the f16 flavor over the device mel, the front, the core's blocks and the projector on the device, every chunk's front counted
 on both device encodes). Every tower but the whisper twins' is
 staged and minted in memory (the qwen3a pair through `stage_qwen3a_tower`); the whisper cells mint
-the served model in memory behind the ASR facade (`mint_asr_whisper`), as do their rows compare
+the served model in memory behind the ASR facade (`mint_whisper`), as do their rows compare
 and the f32-decoder leg. The three-way twins run on the serving discrete home (`discrete_audio_twin_seat`: the CUDA
 tower's seat under the CUDA ask, else a Vulkan device under `DASLLAMA_GPU=1` on the f16 GEMM feed) and skip without
 their carriers, without that home's seat and on a das_metal build; the jfk-driven cells (gemma4a, canary, parakeet, qwen3a, whisper)
@@ -3035,8 +3038,39 @@ runs on a shorter one cuts it for itself (`with_ctx_cut(m, cap)`: the sessions' 
 back after). A function holding a load of a model file its block does not load declares `own_load("<why>")`: a string
 literal `REVIEW.das` reads, saying why the load cannot be a form of its model's block, logged as it runs. `ModelForm`, its
 constructors, its pure parts (`form_name`, `device_default`, `main_side`, `same_cpu_load`, `codec_pass`, the account's
-`form_owed` and `alone_pass_of`), `with_ctx_cut` and `own_load` are `_model_form.das`'s, which `_cpu_gpu_model.das`
+`form_owed` and `alone_pass_of`), `with_ctx_cut`, `own_load`, `skip_cell` and `served_forms` are `_model_form.das`'s, which `_cpu_gpu_model.das`
 requires publicly; `test_model_form_knobs` and `test_model_form_account` hold them model-free.
+`with_model_once` (`_model_once.das`) is the one loader of a model file that is no chat model - a TTS voice, a front-end
+pack, a stress model, a translation student, a decoder a facade wraps - for a run area's cells: `with_model_once(t, "<area>", "<file>", forms, @@<form loader>) $(var m;
+form) { ... }` builds each form of `forms` through the family's form loader (a function of the file's path and the form's
+name that `REVIEW.das`'s `LOADERS` lists), runs the cells on it and drops it before the next form loads; the area and the
+file are string literals on the call's first line, and `with_model_once_at` names a root other than the models directory.
+The loop is `_model_form.das`'s `model_once_at`, the file's gate its argument - `with_model_once_at` hands it
+`model_available` - and `test_model_once_block` holds it model-free on a fake model. A block whose forms share a staged
+read calls the staged overload, `with_model_once(t, "<area>", "<file>", forms, @@<key>, @@<stage>, @@<form loader>)`: the
+loop is `_model_form.das`'s `staged_once_at`, the file staged once a key (`<key>` of a form's name: its lane and image
+flavor, "" for a form that loads on its own; `<stage>` of the path and the key, which `LOADERS` lists too), the form loader taking the form's own
+copy (`own_staging`) as its third argument; the vision lane families' key and staging are `_vision_forms.das`'s
+`tower_stage_key` and `staged_tower_form`, the audio families' keys `_tower_twin.das`'s `tower_stage_key_of`.
+A file the box lacks skips loudly once, at the call's `t`, and none of its cells runs. A block whose file a device also
+serves lists that form with the others and hands the list through `_model_form.das`'s `served_forms(t, tag, forms,
+@@<why>)`: `why`, the family's function of a form's name, answers what the box lacks for the form ("" where it serves),
+and a form with a reason is a skipped cell of its own (`skip_cell`, the same module's: a skipped subtest named for what
+it skips, the verdict of the handle's other cells standing) named `tag`, the form and the reason, left out of the list
+before any load -
+`test_model_once_block` holds that on a probe handle, a list the box serves whole coming back whole. The translate
+area's form loader is `test_nmt.das`'s `translator_form`, answering the facade's `Translator`: `image` the facade's own
+load (`load_translator`: a GGUF through the cached loader, a Bergamot student through the image rail on the q8 lane),
+`image_f32` the student's exact load, and a student minted in memory with no `.dlim` baked - `f32` the exact lane, `q8`
+the q8 lane, `q8_cls_zeroed` the q8 lane with its classifier's Q8_0 copy zeroed, `device` the q8 lane as the copy the
+build's translation seat serves (`translator_form_why`: `nmt_seat_why`). The TTS form loaders are
+`_tts_parity.das`'s, each answering the facade's `TtsModel`: `styletts2_form` (`image`: the facade's load through the image
+rail; `f32`, `q8`, `kq`: the lane minted in memory, no `.dlim` baked; the packs read where they sit beside the file) and
+`pocket_form` (`image`; `native`, `f32`, `q8`: minted with no lane pinned, the f32 pin, the q8 pin, the lane unset after
+the mint, a panic included - `with_put_back`, `_f32_tile_pin.das`). Each block's first step holds the form to the lane its name says (`styletts2_form_is`,
+`pocket_form_is`, `ru_stress_form_is`). A cell
+that reads two files runs in the inner of two nested calls; a cell that is its file's only cell holds the call inside its
+subtest, so an absent file skips that cell; a compare of two forms follows the call, on what the cells kept.
 `_cpu_gpu_model.das`'s feed helpers: `feeds_within` (each device feed against its CPU twin), `dense_feeds_block` (a
 block of the default form and the CPU form answering it), `MmqOffFeed` (the MMQ-off form's control feed).
 `test_batch_decode.das` - stocked suite, `-jit` only: the CPU batched stack against the
@@ -3896,7 +3930,13 @@ local (one hop or two), a top-level constant or another file's constant binds, t
 parameter to an unlisted loader (the block's home among them), a second block of one file, a one-line function's load on
 its def line, a listed loader no file defines, an area whose runner lists no file and a held file found clean each red,
 the finding naming its site's file and line and the model file; a held file's block owns its file where no unheld block
-does, and its second block of a file an unheld file blocks is a held site, the unheld block its owner.
+does, and its second block of a file an unheld file blocks is a held site, the unheld block its owner. A
+`with_model_once` call and a `with_model_once_at` call are blocks too: a second load of the file red, a second block of
+one area and file red, a block an area green, a file the block's form loader loads beside its own a load site of that
+file, a held file's `with_model_once` block named by its call; `--area <name>...` names the areas the rail reads the files as - two loads of a `.bin` pack red in the tts area and
+green in the llm area, and a held file one area finds dirty no clean file of another.
+`test_block_file_floor`: the file-shape check of this folder's `REVIEW.das` over its `--floor <folder>` rail - a file whose
+one `[test]` holds a block (`with_model_once`) green, a file whose one `[test]` holds none red on the three-tests floor.
 `test_cell_pins_gate`: the cell-pin check of this folder's `REVIEW.das` over its `--cell-pins <file>...` rail - a fixture
 cell module that reads the backend pin and its form's K-quant knob, a commented pin beside them, and a call whose name
 ends a longer name or follows a `.`, green; a cell calling
@@ -3939,7 +3979,7 @@ external-reference compare: the f16 lane stage by stage (mel, front, every layer
 clip at 1.1x through the same stages) and its decoded ids, frames and transcript, the CTC probabilities against the
 oracle's softmax, the q8 lane by its transcript's words (the clip with its second half silenced the control), the
 long-form spans of ru_long, the facade arms, the hparam refusals, the foreign `.dlim` refusal (SmolLM2's image saved under
-the test's temp dir), the device decode twin on the build's transducer seat (`rnnt_device_twin`, the serving tower pinned
+the test's temp dir), the device decode twin on the build's transducer seat (`rnnt_decode_dev_leg` beside `rnnt_decode_cpu_legs`, the serving tower pinned
 on, its control the encoder rows at 1.05x) and, on Metal, the CTC head on the device seat against the CPU head (each frame's
 log-sum within `CTC_PLOG_BAR`, the picks but at a near-tie frame, the clip at 1.05x through the device chain the control),
 and the CTC head alone against the
@@ -3971,14 +4011,25 @@ file's `test_metal_ctc_pick_kernel` (`_ctc_oracle.das`'s cases against the CPU r
 NaN picking class 0, a poisoned bias the control), the Vulkan one `test_vkt_ctc_pick`. The CTC legs the device cells
 share (`ctc_leg`, `ctc_cpu_leg`, `ctc_hard_flips`, `CTC_PLOG_BAR`) live in `_ctc_oracle.das`. The cells skip
 without their carrier, the oracle dumps (`asr_oracle/gigaam/` under `models_dir()`) or the corpus clips; the facade, `.dlim` and CTC-head
-cells also when interpreted; the side-file arm without the Qwen3-ASR-0.6B mmproj and decoder.
-`test_interpreter.das` - stocked suite (areas audio, tts, translate): the interpreter example
+cells also when interpreted, the carrier's own `.dlim` cell also with the image rail off (`DASLLAMA_IMAGE=0`); the side-file arm
+without the Qwen3-ASR-0.6B mmproj and decoder.
+`test_interpreter.das` - examples suite (area examples, on demand): the interpreter example
 (`examples/dasLLAMA/interpreter`). Its listen's pure side (`turn.das`) directly - the utterance's window, its cap and its
 idle rule, the turn ledger - then the smoke cell: the example spawned under `--smoke` with a Russian clip standing in for the
 microphone, the witness lines it logs read back - the clip heard, translated, spoken, the turn done. The smoke cell skips
 without the GigaAM Q4_K carrier, the Bergamot ru-en student, the Pocket one-voice file or `ru_short.wav`, and on a box with no
 window server (it opens the example's window for about a minute and plays the English through the mixer).
-`test_nmt.das` - stocked suite (area translate): the Bergamot students (ru-en and en-ru base-memory, en-ru base, ru-en tiny,
+`test_nmt.das` - stocked suite (area translate), a model file loaded once a form in its one `with_model_once` block
+(`translator_form`): `test_nmt_ru_en_pairs` holds the ru-en and en-ru base-memory students' blocks - the exact lane's cell
+(`test_nmt_exact_lane`) on each `f32` form, the q8 lane's (`test_nmt_q8_lane`) on each `q8` form and its control on
+`q8_cls_zeroed`, the device seat's (`test_nmt_device`) on each `device` form, the facade's two student cells on ru-en's
+`image` and `image_f32` forms - with en-ru's block called from ru-en's device form (after ru-en's block where that form
+did not run), and every compare between two forms of a file made after the blocks on the ids the cells kept;
+`test_nmt_exact_students` holds the blocks of en-ru base, ru-en tiny and en-de base-memory, the exact lane's cell on
+each; `test_nmt_chat_translator` and `test_nmt_chat_thinking_off` each hold their chat decoder's block (`image`), under
+the decoder's family tag (`qwen3`, `qwen35`);
+`test_nmt_from_memory` and `test_nmt_llm_translator` own their loads (`own_load`: the first reloads ru-en tiny from
+its image's bytes, the second asserts the `.dlim` its GGUF load bakes beside MiLMMT and loads it back). The Bergamot students (ru-en and en-ru base-memory, en-ru base, ru-en tiny,
 en-de base-memory under `bergamot/` in `models_dir()`, rows of `../performance/model_specs.das` with their vocabularies and dumps
 as companions) against marian's own f32 graph over the int8 weights dequantized (`nmt_oracle/<pair>-<tier>/`, minted by
 `../benchmarks/nmt/bergamot_oracle.py`): the model-file tokenizer id for id against Python sentencepiece over the fixture lines and
@@ -3990,13 +4041,16 @@ run at `EXACT_LINES_FLOOR` lines of 30 the oracle's, each line logged both sides
 falling under the floor (the control); the q8 lane on the two ru/en pairs at `Q8_LINES_FLOOR` lines of 30 the f32 oracle's, the
 GEMMs and the classifier on the q8 plane, and the same file minted with its classifier's Q8_0 copy zeroed moving every line and
 falling under the floor (the classifier reads the Q8_0 copy; the floor's control); the build's device seat (`test_nmt_device`,
-`_nmt_oracle.das`'s `nmt_seat_*`: Metal on a das_metal build, Vulkan on a build without das_metal under `DASLLAMA_GPU=1`) - a
-synthetic d 32 student declining `shape`, then on the two ru/en pairs the seat pinned off serving no sentence, then on, each pair
+`_nmt_oracle.das`'s `nmt_seat_*`: Metal on a das_metal build, Vulkan on a build without das_metal under `DASLLAMA_GPU=1`; where
+`nmt_seat_why` names what the box lacks each device form is a skipped cell of its own) - a
+synthetic d 32 student declining `shape`, then on the two ru/en pairs, on the `q8` form, the seat pinned off serving no sentence
+and the CPU q8 chain's lines kept, then on the `device` form the seat on, each pair
 in turn every line served with no decline at `DEVICE_LINES_FLOOR` lines of 30 the CPU q8 chain's, the second pair swapped in with no
-shutdown between (the weight-reuse key's model swap), both sides logged; the control each pair's device classifier zeroed, every
+shutdown between (the weight-reuse key's model swap), both sides logged; the control each pair's device classifier zeroed -
+en-ru's where it stands attached, ru-en's after the swap back - every
 line then differing; on the Metal seat a scratch take past a 512-byte stand-in for the device's largest buffer
 (`set_metal_take_max_probe_`) declining `device` and translating on the CPU; a source past `NMT_DEVICE_SRC_CAP` tokens
-declining `length`; the exact lane declining `quant_mode` and
+declining `length`; on ru-en's `f32` form the exact lane declining `quant_mode` and
 translating on the CPU. The loader's refusals over synthetic files written to the test's temp directory
 (`test_nmt_loader_refusals`, `test_nmt_spm_file_refusals`): a Marian student of one encoder and one decoder layer at d 32, each
 fixture differing from a well-formed one (which stages - the control) in one fact - the version word, the blobs past the file's
@@ -4010,21 +4064,27 @@ and a language to itself, `translator_serves` and `translator_languages` on both
 `test_nmt_llm_translator` (MiLMMT-46 Q4_K_M under `milmmt/`, no chat template: no source before `set_translator_langs`, an
 unknown code refused, ru -> en reading the expected word on one line, the same prompt with no stop at the line's end running on
 past it - the control -, en -> ru, the GGUF's baked `.dlim` loading back through `load_translator` as an LLM and translating;
-then the ru-en Bergamot student keeping its one direction and its f32 lane translating),
+the ru-en Bergamot student keeping its one direction and its f32 lane translating are cells of that student's block, on its
+`image` and `image_f32` forms),
 `test_nmt_chat_translator` (Qwen3-4B-Instruct-2507 Q4_K_M, a chat template: ru -> en on one line with no reasoning) and
 `test_nmt_chat_thinking_off` (Qwen3.5-0.8B Q8_0, whose template carries the thinking switch: the translation with no reasoning, its
 reply within `CHAT_REPLY_TOKENS`); `test_nmt_step_lanes_and_device_gate` the step's lanes through `step_lanes` and its probe seam,
 and `nmt_device_shape_ok`. The step's kernel classes are the kernel files' cells (`test_metal_nmt_kernels`, `test_vkt_nmt`,
 `test_vkt_nmt_attn`). The tokenizer cell skips without the model or the dumps, the forward and LLM cells also when interpreted, the
-device cell without a seat; the `load_translator` loads bake a `.dlim` beside their model - ledgered at
+MiLMMT `.dlim` load-back cell with the image rail off (`DASLLAMA_IMAGE=0`), the device forms and the synthetic seat cell without a seat; the `load_translator` loads bake a `.dlim` beside their model - ledgered at
 `../ARCHITECTURE_IMAGE_LEDGER.md#suite-image-mints`.
-`test_audio.das` - stocked suite; model-free cells: the audio front-end units (gelu-erf, hann
+`test_audio.das` - stocked suite; every model file loads once a form, in its one block - the chat tower mmprojs'
+(`test_ultravox_tower`, `test_voxtral_carrier`, `test_qwen2audio_carrier`, `test_omni3b_carrier`, `test_qwen25_omni_carrier`,
+`test_ultravox_v0_5_carrier`, over `aud_form`), the Qwen3-ASR mmproj's (`test_qwen3a_carrier`), the Parakeet carriers'
+(`test_parakeet_carrier_v2`, `_v3`, `_q4_k_m`), the Canary pair's (`test_canary_carrier`) and the gemma-4 mmprojs'
+(`test_gemma4a_carrier_e2b`, `_e4b`) - so the cells named below are those blocks' cells, a twin's legs a form and its
+compare after the block; the GigaAM twins are `_audio_gigaam_cells.das`'s, under `test_gigaam.das`'s blocks; model-free cells: the audio front-end units (gelu-erf, hann
 window, mel filterbank, log-mel chunking, swapped swiglu); model-gated: the tower structure/oracle
 gates (ultravox/voxtral/omni shapes, the mtmd all-ones encode oracles - CPU-claim cells, tower
 knob pinned OFF) and the `test_encoder_blocks_gpu` cells, one a projector kind (qwen2audio's 32 layers and the
 Omni-3B f16 mmproj on qwen2a, the v0_5 1b f16 one on ultravox, the mini f32 one on voxtral, each minted in memory
-twice): the q8 lane three ways (`twin_three_way`: the exact CPU image, the CPU q8 image, the q8 Metal image with its
-projector tail on the device) with its poison, then `blocks_exact_leg` on the f16 Metal image - the stem and the tail
+twice): the q8 lane three ways (`TwinRows`, a leg a form: the exact CPU image, the CPU q8 image, the q8 Metal image with its
+projector tail on the device) with its poison, then the exact lane (`aud_exact_held`) on the f16 Metal image - the stem and the tail
 counted on both device encodes (`metal_tower_tail_encodes`), nothing on the CPU image's leg - Apple builds, `-jit`;
 skips honestly without the mmprojs; `test_log_mel_chunks_gpu`,
 the chat towers' chunked mel on the device mel seat - a 128-mel clip's chunk within 1e-3 of the
@@ -4050,7 +4110,7 @@ durations), `test_parakeet_gguf_facade` (`load_asr_model` on the Q4_K_M file alo
 jfk's word floor, the lane's image loaded back by path to the same transcript),
 `test_parakeet_kq_discrete_twin` (the Q4_K_M file's kq image on the serving discrete home three ways on jfk - the front and
 every block on the device, a k4 tile counted, the image holding no CPU planes, the poisoned image past the bar),
-`test_parakeet_kq_metal_twin` (Apple builds: the kq image on the Metal chain through `metal_q8_twin` - the front and every
+`test_parakeet_kq_metal_twin` (Apple builds: the kq image on the Metal chain through `metal_q8_twin_held` - the front and every
 block on the device, a K-quant mul_mm stamp counted, the poisoned image past the bar) and
 `test_parakeet_from_memory` (the CPU image of the Q4_K_M file read into the host memory and loaded from the bytes with the
 file gone: the lane the mint took, the encoder rows of jfk those of the image file, `load_asr_model` routing the bytes to
@@ -4068,8 +4128,8 @@ three-way twin and poison, then the exact lane off the halfwords on the f16 GEMM
 one encode, its front and every block on the device with no `quant_mode` decline, the ids the CPU exact chain's, the
 device rows' rel_l2 from the exact chain within the CPU q8 chain's own, the halfword blocks zeroed from the middle on the
 control past it; off the f16 GEMM feed the `device` decline instead - then the kq lane, the Q4_K carrier on both clips and
-the mixed-member carrier on `ru_short` (`ga_discrete_kq_cell`): the home's image's encode on the device with no `kq_lane` or
-`quant_mode` decline, every K-quant member's tiles counted, the ids the CPU kq chain's, the three-way bar - and the lane
+the mixed-member carrier on `ru_short` (`ga_discrete_kq_legs`, `ga_discrete_kq_twin`): the home's image's encode on the device with no `kq_lane` or
+`quant_mode` decline, every K-quant member's tiles counted, the words the CPU kq chain's (casing and punctuation aside), the three-way bar - and the lane
 policy under `set_vulkan_gigaam_exact_lane`, the tower off its control; the kq legs skip without their carriers); `test_gigaam_ctc_discrete_twin` (the ctc and e2e-ctc
 carriers on both lanes over `ru_short`: the CTC head on the Vulkan seat, `vulkan_gigaam_ctc`, against the CPU head over the
 encode's rows - an f16 head's CPU leg over the rows rounded to half - counted once on `vulkan_ctc_stats`, off the encode's
@@ -4080,7 +4140,7 @@ CPU-encoded clip serving off uploaded rows with no handoff counted; skips as the
 FLEURS `ru_short` and `ru_mid` clips through `gigaam_encode` and its greedy decode - the CPU exact chain with the tower
 off, the device chain with the conv front and every block on the driver (encodes, convs and blocks deltas) within 1e-2 of
 the CPU rows' scale with the CPU's transcript, a x3 mel outside the bar as
-the control, and the q8 lane's one `quant_mode` decline with no encode and its mel seat's -1; the kq lane (`ga_kq_cell`) on
+the control, and the q8 lane's one `quant_mode` decline with no encode and its mel seat's -1; the kq lane (`ga_metal_kq_legs`, `ga_metal_kq_twin`) on
 the Q4_K carrier and, on `ru_short`, the mixed-member carrier - the Metal image's encode, every block and the mel on the
 device with no `quant_mode` decline, a K-quant mul_mm stamp counted, the ids the CPU kq chain's, the rows within the twin bar
 of the exact chain; on `ru_short` the seats' side
@@ -4093,9 +4153,9 @@ on, the replay's `ga.encode.gpu.restride` / `.attn` under `set_metal_fc_prof_rep
 seat; skips without the carrier or the clips); `test_canary_metal_holds_no_rows` (Apple builds: canary's served Metal
 encode leaves no encoder rows held, `metal_tower_held_rows_elems` 0 - a transducer family's encode holds them);
 `test_fc_metal_twin` and `test_gemma4a_metal_twin` (Apple builds: canary, parakeet v3, and gemma4a E2B and E4B on jfk -
-the q8 lane three ways through `twin_three_way` on the Metal seat (`metal_jfk_twin_cell`), the exact CPU chain the
+the q8 lane three ways on the Metal seat, a leg a form (`lane_twin_leg`, `metal_q8_twin_held`), the exact CPU chain the
 reference, the Metal image's q8 chain within the twin bar, its front and every block counted, no `quant_mode` decline,
-the halfword counter unmoved, with the input poison; then the exact lane through `exact_lane_served_on`, the Metal image's
+the halfword counter unmoved, with the input poison; then the exact lane (`exact_flavor_held`), the Metal image's
 halfwords against the CPU image's f32 at `TWIN_EXACT_REL_L2_VK`, with its control and poison);
 `test_mel_spectrum_magnitude` (model-free: `mel_spectrum_rows`' magnitude and power forms on a synthetic DFT table
 against a double DFT, the magnitude rows against the power reference the control) - the Vulkan twins with
@@ -4104,7 +4164,10 @@ against a double DFT, the magnitude rows against the power reference the control
 mmproj, the canary f32 encoder, the parakeet f32 encoder, the ultravox f16 mmproj, the Qwen3-ASR bf16 mmproj), without
 jfk.wav, without the serving discrete home's twin seat (the CUDA tower's under the CUDA ask, else a Vulkan device
 under `DASLLAMA_GPU=1`), and on a das_metal build.
-`test_whisper.das` - stocked suite; the qwen3a mel cell (model-free: the lanes' mel image against the one-lane
+`test_whisper.das` - stocked suite; the whisper bins load once a form in their blocks (`test_whisper_tiny`, `test_whisper_turbo`)
+and the Qwen3-Omni-30B pair in its mmproj's (`test_qwen3omni_pair`, large tier, the facade's two-file load its one form);
+the parakeet, canary, gemma4a and qwen3a oracle cells, the E4B facade cell and the mel state-reuse cells described here are
+`_audio_asr_cells.das`'s, run under their files' blocks in `test_audio.das`; the qwen3a mel cell (model-free: the lanes' mel image against the one-lane
 image element for element - the DFT GEMM splits on whole 4-row tiles so every row rounds as one lane's); model-gated: the whisper/parakeet/canary/gemma4a/omni
 oracle cells, the E4B facade cell (`test_gemma4a_e4b_audio_facade`: jfk through `load_asr_model` on the E4B pair - the
 encoder's 1536 against the embedder's 2560, the tower knob pinned on, the transcript at the `JFK_WORD_AGREE` floor of
@@ -4291,7 +4354,8 @@ synthetic log files from a per-process temp dir. Requires `run` by bare same-dir
 `model-free` file reaches a fixture root, every `stocked` file does, no file sits in both, every
 listed file exists), the folder census (every test file sits in a `run.das` suite, the
 CPU-prefill tripwire the declared exemption; `run.das` carries no `[init]`), the area tables
-(every area file sits in the census, every census file has an area, every arm an area names
+(every standing area's file sits in the census, every census file has an area, the on-demand `examples` area
+holds the `examples` suite's files and none of the census, every arm an area names
 exists, every image-suite arm is reachable from an area or listed as unclaimed), the pure
 planners behind an area run, the `--batch` chunking (`child_chunks`: `per` files a child in
 order, the tail short, an area run's image file and an expected-failure compile test each alone),
@@ -4311,7 +4375,7 @@ Requires `run` by bare same-dir name.
 `uncategorized_persistent_heap_stack_524288.das` - model-free: the tune interrupt gate in a
 spawned child (`test_interrupt_aborts_without_minting`), the Metal lens's FLOAT A refusal (`test_float_a_gate`) and
 the class mint's returned text (`test_class_mint_text`: `../harness/class_mint_text.das`'s two forms, each parsed back).
-`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, eleven tests.
+`test_pod_fleet.das` - model-free, the same options as the file above: the pod fleet's planners, twelve tests.
 `test_fleet_create_argv` and `test_fleet_commands` (pod-free): the pod fleet's planners (`../harness/pod_fleet.das`) -
 the `runpodctl pod create` argument list (the models volume and its data center, the GPU, the
 disk, the ssh port, the key in the boot's environment, the boot installing sshd, rsync, git and
@@ -4344,8 +4408,13 @@ after the copy back, the status reading both lines, and the tree's copy leaving 
 (unlimited), a trailing newline, a one-word text, a quota or period that is no number and a zero
 period, each failure named; the reading's one decimal and the read command's text.
 `test_fleet_cpu_floor` (pod-free): `keeps_pod` at, under and over the floor, unlimited, unread and
-with the check off (`--min-cores 0`), the floor's default, and `cores_refusal` naming the pod, the
-floor and each try's cores.
+with the check off (`--min-cores 0`), the floor's default, and `floor_refusal` naming the pod, each
+floor that is on and what each try read.
+`test_fleet_memory_floor` (pod-free): `up`'s memory read - `memory_rate` on the last line of `dd`'s
+output (an ssh warning ahead of it) and on texts that are no summary, each failure naming its line,
+`keeps_memory` at, over and under the floor, unread and with the check off (`--min-gbs 0`), `pod_reading`
+keeping a pod over both floors alone, the floor's default, both readings' text, and
+`DAS_NO_HUGEPAGE_HINT=1` in a run's environment.
 `test_served_bench.das` - model-free: the served-turn instrument (`../harness/served_bench.das`, required
 by relative path; it loads no engine module - its wire is `dasOPENAI`'s `chat_stream`, whose
 reader cells are `modules/dasOPENAI/tests/test_chat_stream_mock.das`'s: the reasoning delta, the
@@ -4743,6 +4812,14 @@ claim is the CPU chunk algebra), on the q8 CPU form's first codec of `test_gpu_r
 bit-exact against pinned mtmd oracle hashes (dumps + mint scripts in the models dir's
 `gemma4-vision-oracle/` and `qwen3vl-vision-oracle/` - the qwen rail letterboxes at align 32),
 plus the stbimage decode/dump round-trips in a per-process temp dir.
+The vision tower files below load each mmproj once a form, in the file's one `with_model_once` block - one `[test]` a
+model file: `test_gemma4uv_embedder`, `test_gemma4v_e2b`, `test_gemma4v_e4b`, `test_gemma3v_tower`, `test_qwen3v_omni`,
+`test_qwen3v_4b`, `test_qwen25v_tower`. The names the entries give (`test_gemma4v_tier1_vulkan`,
+`test_qwen3v_discrete_twin`, ...) are that `[test]`'s cell functions, each run on the form its lane, depth and home name
+(`tower_form`, `_vision_forms.das`); a twin's compare runs after the block on the rows its forms kept, and a form only a
+seat's cells read is a skipped cell of its own where the seat is absent (`served_forms`). A cell of another topic file that
+reads the mmproj runs under the same block: the image chat cells (`_vision_chat_cells.das`), each with its decoder's
+`with_cpu_and_gpu_model` block nested in the tower's `image` form, and the carrier's gemma4uv arms.
 `test_gemma4uv.das` - stocked suite; the gemma4uv embedder tier-1 parity vs the `-p encode` oracle
 dumps (f32-mmproj-minted - the bf16 oracle carries bf16-dot activation noise); gates per-token
 mean/v0..v3 at 2e-4 with the measured maxdiff logged; skips honestly without the mmproj or dumps.
@@ -4807,8 +4884,9 @@ slab, on the q8 lane's bar: one encode and every block counted, no `quant_mode` 
 (`set_metal_tensor_crowns("mulmm_q8")` + `set_metal_tower_f16(true)`, the lane pinned exact so
 the twin is baked), witnessed by the `metal_tower_f16_encodes` delta. Skips honestly without
 the mmproj or dumps. The CPU-lane claims pin both GPU tower knobs off (`set_every_gpu_tower`); on a
-Vulkan build the q8 cell re-runs its two dumps through the serving discrete home's block loop with
-the engage counters and the input poison (a q8 tower with block 13's planes zeroed, served by the
+Vulkan build the q8 lane's device rung (`q8_device_rung`, a cell of its own on the `q8@dev` form - the tower minted in
+the serving home's image flavor, which that home's driver serves, where the twin's seat stands) runs the q8 cell's two
+dumps through the serving discrete home's block loop with the engage counters, beside the input poison (a q8 tower with block 13's planes zeroed, served by the
 driver, must EXCEED the q8 bar on cb896), and `test_gemma3v_discrete_twin` is the dump-free
 instrument - the fixed canvas three ways (the exact CPU chain, the CPU q8 chain, the device chain)
 on one- and two-block truncated towers and the whole tower, every tower staged and minted in
@@ -4879,7 +4957,7 @@ the Vulkan seat plus the f16 GEMM feed, which skips under the CUDA ask -
 and the jfk cells' seat, the three-way encode with the family's counters and the bar by metric
 (rel_l2 wherever a CPU q8 chain is the control - the vision canvases and the audio towers alike,
 since a deep tower's worst element is one tail element - qwen25v's maxdiff against the exact
-chain), the input poison, the exact lane served - the audio towers' on the f16 flavor (`exact_flavor_leg`), the
+chain), the input poison, the exact lane served - the audio towers' on the f16 flavor (`ExactFlavorKept`), the
 vision towers' on their f32 tile - the vision canvas and dump-poison legs, and the staged tower's truncate-and-zero (every
 plane that spans the block: a q8 tower's qblob, an exact tower's blob and halfword plane) and
 in-memory mint. The GPU knobs it pins - every GPU tower knob and ASR-decoder knob the build
@@ -4935,21 +5013,43 @@ the E2B mmproj (and the E4B mmproj's probe reading the decoder's 2560 where the 
 token) and the direct-image route on the lane-named `.dlim` of the lane the box serves, mapped only where its verdict reads
 `CURRENT` (an image another box baked under the same name skips loudly), and the same route over an image the cell mints for
 this box into its scratch directory, `CURRENT` and mapped (the control); the
-whisper-class tower arm (`test_audio_embedder_tower_arm`: the ultravox v0_5 1b and the
-Qwen2.5-Omni-3B f16 mmprojs - the probed width, the projector kind, a 5 s clip one chunk of 187 and
+whisper-class tower arm (`_audio_embedder_cells.das`' `tower_arm_cell` on the `image_emb` forms of the ultravox v0_5 1b and the
+Qwen2.5-Omni-3B f16 mmprojs' blocks in `test_audio.das` - the probed width, the projector kind, a 5 s clip one chunk of 187 and
 750 rows, finite and not all zero, a reused state reading the same rows bit for bit, another clip
 the control, a 35 s clip two chunks, two more encodes leaving the heap where it stood; and the span rule off the projector, ultravox bare, qwen2.5o
-not, a missing file false); the pre-encoded rows seam on a plain chat (`add_user_audio_rows`: a second's clip lands
+not, a missing file false - `test_audio_embedder_tower_arm`, which owns the Voxtral mmprojs' staged-lane loads); the gemma4a arm
+and the rows seam are cells of the gemma-4 mmprojs' blocks in `test_audio.das`; the pre-encoded rows seam on a plain chat (`add_user_audio_rows`: a second's clip lands
 25 rows, two clips append, the turn answers and consumes them, a short row block and a queued
 image panic, and the same turn with thinking off under the chat sampler preset answers - gated
 on the E2B Q4_K_M decoder + its bf16 mmproj, loaded staged, no `.dlim`), and
-the no-audio-arm refusal (SmolLM2-135M: a family with no audio markers panics, and the same rows
+the no-audio-arm refusal (SmolLM2-135M's one block here, its CPU form loaded alone: a family with no audio markers panics, and the same rows
 passed as a bare span queue).
+`test_vad.das` - stocked suite (area audio): the checked-in `silero_vad.bin` loads once a form in `test_vad_silero`'s
+block (`vad_form`: the `env` form on the run's own route, the `device` form whose cells pin the VAD home's tower on), its
+cells the former tests' - the probabilities, the stream and the segmenter, the device twin's three legs
+(`test_vad_gpu_twin`, `vad_twin_stream`, `vad_twin_segmenter`) - the Vulkan and CUDA decline cells skipping off those builds.
+`_audio_asr_cells.das` - the ASR families' oracle and facade cells that run under `test_audio.das`'s blocks (the Parakeet
+oracles and the q8_0 bin's read, the Canary-Qwen oracle and its device walk on the pair `canary_pair_cell` builds, the
+gemma4a oracle and the E4B facade on the `image_asr` forms, the mel state-reuse cells, the qwen3a tower's oracle on its
+`image_f32` form) and the session helpers `test_whisper.das` shares with them; `asr_decoder_available`, a pair's decoder
+gate. No load.
+`_audio_embedder_cells.das` - the audio carrier's cells under `test_audio.das`'s blocks: the gemma4a arm and its direct
+routes on the E2B mmproj's `image` form (its two direct-route reloads own their loads), the E4B width probe, the rows seam
+on a plain chat under the E2B Q4_K_M decoder's nested block, and the whisper-class tower arm (`tower_arm_cell`) on the
+ultravox v0_5 and Qwen2.5-Omni mmprojs' `image_emb` forms.
+`_audio_gigaam_cells.das` - `test_audio.das`'s former GigaAM twins as legs a form of `test_gigaam.das`'s blocks with the
+compares after them (`GaKept`): the Metal and discrete device twins, the kq lane's twins, the CTC head twin
+(`ga_ctc_dev_leg`, `ga_ctc_cpu_leg`, `ga_ctc_held`).
+`_audio_twin.das` - the audio twins' shared legs: a staging's input poison (`poison_fc_block(s)`, `poison_kq_seats`,
+`zero_plane`, `poison_blocks`), an encode's rows (`x_rows_encode`), the Vulkan storage-range refusal leg, a q8-class lane's
+twin as forms keep it (`LaneTwinKept`, `lane_twin_leg`, `metal_q8_twin_held`), `fc_exact_lane_held`, the regrown-residency
+legs (`TwinRegrowKept`) and `audio_discrete_form_why`.
 `test_vision_embedder.das` - stocked suite; model-free cells: the `VisionEmbedder` carrier's own
 arms over constructed carriers - the text-only (none) shape, the loader's refusals by name
 (missing file, audio-only mmproj), and the `vision_exec_fmt` lane stamp (the qwen3v q8 flag
-reaching it; qwen25v exact-only); model-gated: the gemma4uv arm on the 12B mmproj - the sniffed
-family tag, the 48 px align, the 3840 projection width.
+reaching it; qwen25v exact-only). The model-gated gemma4uv arm on the 12B mmproj - the sniffed
+family tag, the 48 px align, the 3840 projection width - is `test_vision_embedder_gemma4uv_arms`, a cell of that
+mmproj's block in `test_gemma4uv.das`.
 `test_qwen4exp.das` - model-free: the hyper-connection carrier's CPU forms on a synthetic Model shell -
 `test_hc_mixer` (the mixer seams against the scalar form), `test_hc_mixer_batched` (`hc_mix_b` and
 `block_resid_b` split over positions bit for bit the inline leg, the split leg asserted to dispatch,
@@ -5016,14 +5116,17 @@ unit and after a currency sign, a unit's dot that ends the sentence kept, abbrev
 punctuation - a normalized sentence a fixed point.
 `test_tts_postag.das` - stocked suite; model-free cells: the tagger's word class and shape
 features (the trainer's own hyphen rule, the d/h/q suffixes), the tokenizer's comma and colon
-infix rules, and the missing-pack panic; model-gated (`tts_postag.bin` in the models dir): the TTS
+infix rules, and the missing-pack panic; model-gated (`tts_postag.bin` in the models dir): the load
+budget (`test_tagger_load_budget`, `own_load`: the load's own time is the claim). The cells on a loaded
+tagger are `_tts_postag_cells.das`'s (`tts_postag_cells`), run on the pack's block in `test_tts_g2p.das`: the TTS
 tokenizer token-for-token against the reference tokenizer on the corpus, the tagger's agreement
-with the reference tagger (overall and on the heteronym words), the packed file's header floors,
-and the load budget.
+with the reference tagger (overall and on the heteronym words) and the packed file's header floors.
 `test_tts_g2p.das` - stocked suite; model-free cells: the missing-pack panic, the pack-version
 refusal (a synthetic version 1 header in a per-process temp dir; the stocked pack is its positive
-control) and the American-to-British rewrite table over pinned strings, idempotence included;
-model-gated (`tts_g2p.bin` + `tts_postag.bin`): the grapheme-to-phoneme rail phoneme-identical
+control, `own_load`: a load through the same call) and the American-to-British rewrite table over pinned strings,
+idempotence included; the pack's load budget (`own_load`: the load's time is the claim);
+model-gated (`test_english_packs`: `tts_postag.bin`'s block, inside it `tts_g2p.bin`'s, each pack loaded once and the
+cells their subtests, the American-only pack's block inside the cell that reads it): the grapheme-to-phoneme rail phoneme-identical
 with the reference front end on the corpus (fed the same normalized text) except the sentences its
 heteronym rules and the lexicon additions of `../harness/g2p_local_additions.json` read past it
 (named in the cell), both rails' remaining mismatch counts pinned exactly at 2, the heteronym gate
@@ -5198,7 +5301,12 @@ picks leave the f32 pick at a margin past `NEAR_TIE`). The ELECTRA lane (`test_r
 `ru-stress-ruelectra-small-q4.gguf`): the embeddings through the 128-to-256 projection, two words of
 one sentence from one pass bit for bit their single picks with finite logits, and замок read both
 ways by its two sentences. The K-quant and per-32 word-table forms have no cell: no stocked file
-stores its table in one.
+stores its table in one. Each model file is a block loaded once: `test_ru_stress_packs` holds
+`tts_g2p_ru.bin`'s and, inside it, `tts_ctx_ru.gguf`'s (the pack's cells on the pack, the context pass's on both);
+`test_ru_stress_rubert_base` the f32 checkpoint's (forms `f32`, `q8`: the encoder's cells a form each, the API's on `f32`);
+`test_ru_stress_quantized_lane` the shipped lane's and, inside it, its f32 reference's; the ELECTRA file's sits inside its
+one cell. `test_stress_pick_order` keeps the model-free head of its class-pick cell, and that cell's two asserts on the
+pack are the block's cell beside it.
 `test_tts_kitten.das` - stocked suite; the symbol-map and token-rule cells run everywhere
 (the front end's inventory into espeak-style IPA against the reference rewrite over the corpus,
 the reference driver's re-spacing and wrapping), as does `test_spectrum_diff_reds_a_nan` (the
@@ -5207,7 +5315,13 @@ a NaN in our magnitude, our phase or the reference magnitude reds it,
 the clean rows the control), the model-gated cells (`kitten-<size>.gguf` +
 `tts_oracle/kitten_<size>/` under the models dir, both from `performance/build_tts_data.das`)
 run the parity rail of `_tts_parity.das` per size and a facade smoke cell that speaks one
-sentence and checks the PCM is finite, non-silent, of speech length, and carries its timings;
+sentence and checks the PCM is finite, non-silent, of speech length, and carries its timings.
+Each voice file is one block (`with_model_once`, `styletts2_form`): `test_kitten_nano` holds `kitten-nano.gguf`'s -
+its image form the facade cell, the generator-hook cell (`test_kitten_generator_hook`), the over-long chunk
+(`test_kitten_over_long_chunk`, on the facade's own StyleTTS2 model) and the facade's cells of
+`_tts_facade_cells.das`, its `f32`, `q8` and `kq` forms the synthesis and the parity rail a lane each -
+`test_kitten_facade` the two published files' and `test_kitten_mini` `kitten-mini.gguf`'s (`f32`, `q8`, `kq`: the rail);
+`test_kitten_stored_file` owns its loads (`own_load`: it holds a stored file's staging beside two lanes of its source);
 `test_kitten_stored_file` (nano) writes the file that stores the Q8_0 lane's weights and the one that stores
 the recipe lane's (`write_styletts2_gguf`): each under half its source, naming its lane, its staged
 quant and K-quant bytes the in-memory lane's byte for byte and every float the lane's or the lane's
@@ -5220,10 +5334,12 @@ store, a quantized tensor in a file that declares no layout, a conv whose channe
 not name, a K-quant dense layer, a K-quant voice pack, an LSTM with one matrix of floats, a format no
 site takes and the writer over a stored file are each refused by name, a tensor of halves in a file of
 floats stages (the control), and a destination that cannot be written answers false with no temp file;
-the facade cell (`test_kitten_facade`) speaks the f32 file and the two published stored files
-(`kitten-nano-q8.gguf`, `kitten-nano-kq.gguf`, each skipping where absent);
+the facade cell (`kitten_facade_cell`) speaks the f32 file on `test_kitten_nano`'s image form and, under
+`test_kitten_facade`, the two published stored files (`kitten-nano-q8.gguf`, `kitten-nano-kq.gguf`, each skipping where absent);
 `test_kitten_synthesis_metal` (nano) is the synthesis across the tower knob through
-`tts_gpu_synthesis` (`_tts_parity.das`; kokoro's twin is `test_kokoro_synthesis_metal`): on the
+`tts_gpu_synthesis_lane` (`_tts_parity.das`; kokoro's twin is `test_kokoro_synthesis_metal`), a cell a lane form -
+the f32 reference lane first, the served lane on `q8`, the recipe lane on `kq`, each lane on its own tower
+verdict: on the
 served lane every chunk served at every seat but the generator's, one tower encode per seat per
 chunk, the knob-off chunks reaching every seat (the generator seat's included), serving nothing and
 declining by name at each, the generator seat never reached while the decode seat serves, the
@@ -5244,8 +5360,11 @@ tower reads the weights dequantized at f32 through their f16 block scales) - the
 on the q8 slab writes. Each cell carries a scaled or
 reversed input as the compare's control. The seam check carries the generator seat alone on the
 oracle's own inputs within `GPU_SEAM_BAR` (5e-3; 1.2e-3 at most), the knob-off leg bit-equal to
-the CPU chain with its decline recorded. The models for these cells mint in memory from the GGUF's
-staging on the lane each cell names, no `.dlim` baked. The GPU cells read the serving driver
+the CPU chain with its decline recorded. The rail runs a form at a time: the f32 form's cell holds every stage but
+the q8 and recipe decodes and keeps each bring-up case's decode inputs (`ParityDecode`), which the `q8` and `kq` forms'
+cells feed their decode seat (`tts_parity_decode`: a skip where the oracle is not stocked, a red where a stocked oracle
+left it no case; the inputs are the f32 form's CPU chain's, `cpu_decode_inputs`). The lane forms mint in memory
+from the GGUF's staging, no `.dlim` baked, and load only where the build carries a GPU home (`styletts2_lane_forms`). The GPU cells read the serving driver
 through the rail's helpers (the `_gpu_knobs.das` record - `gpu_knobs`, `set_gpu_knobs`,
 `with_gpu_knobs`, shared with the tower twins - and `set_serving_gpu_tower`, `gpu_encodes`, `gpu_declines`): the Metal
 tower on an Apple build, the Vulkan TTS driver elsewhere. Where no GPU device serves, every cell
@@ -5256,7 +5375,9 @@ The kitten image rail is the `image` suite's `kitten` arm (the TTS area's), not 
 string, the out-of-vocabulary drop, the style-row clamps, and the pack-name language rule
 (`<language><f|m>_` for all nine codes, and every other shape reading "" whatever letter it opens
 with - the letter alone would make "emma" Spanish); model-gated on the Russian fine-tune
-(`kokoro-ru.gguf` + `tts_g2p_ru.bin` under models_dir(), `test_kokoro_ru_facade`):
+(`kokoro-ru.gguf` + `tts_g2p_ru.bin` under models_dir(), `test_kokoro_ru_facade`, the file's one block: the cells
+that read by the context model first, the pack cell - which drops that model - last; the directory front end's cell
+follows the block and owns its load, `own_load`: one load of every pack the directory holds and the context model):
 `tts_pack_names` naming the Russian pack alone before any load, both voice packs listed as `ru`
 from the file's own declaration (the family record carries it; the name alone carries none), the
 front end listing Russian, the Russian normalizer and phonemizer through the facade's language
@@ -5275,7 +5396,8 @@ with the context model deleted the pack's marking, the same whether the splice r
 the marking; model-free, `tts_ru_stress_model_path` on a scratch directory without and with
 `tts_ctx_ru.gguf` (`test_ru_stress_model_probe`);
 model-gated (`kokoro-82m.gguf` +
-`tts_oracle/kokoro/`): the vocabulary and style-row rule, the parity rail of `_tts_parity.das`
+`tts_oracle/kokoro/`, `test_kokoro_82m`, the file's one block: the facade's cells on the image form, the synthesis and
+the rail a lane form each as the kitten entry describes): the vocabulary and style-row rule, the parity rail of `_tts_parity.das`
 against the PyTorch reference, a facade smoke cell through the front end's own inventory (the 28
 English packs, two declared languages, 8 of them British), the British voice cell - one line
 phonemized in both dialects, every British symbol proven to be in the model's own vocabulary by
@@ -5406,9 +5528,21 @@ for them and false off the page, too short or absent, the same samples as the im
 borrow while the model lives and none after, the ASR loader, a whisper lane read and a base off
 the page each refusing by name, a native stage without q8 refused by name, and zeroed planes
 speaking otherwise as the control. Every cell that loads a Pocket GGUF mints it in memory
-(`pocket_minted`, `pocket_tts_minted` in `_tts_parity.das`), so the file writes no image beside a
-stocked model; `test_pocket_facade` loads through the facade and is the one that bakes.
-`test_tts_facade.das` - stocked suite; model-free cells: the sentence chunker (the reference
+(`pocket_form`'s lane forms and `pocket_minted`, `pocket_tts_minted` in `_tts_parity.das`), so the file writes no image
+beside a stocked model; `test_pocket_facade` and `test_pocket_reports_generation_complete` run on an image form, the
+facade's own load, which bakes. Each file is a block loaded once a form (`with_model_once`, `pocket_form`):
+`test_pocket_en` holds `pocket-tts-en.gguf`'s - `image`, `native`, `f32`, `q8` - each former test a subtest under its own
+name, `test_pocket_f16_table`'s halfwords kept on the `native` and `f32` forms and compared after the block;
+`test_pocket_en_q8` and `test_pocket_en_kq` the published files' (the K-quant file's also under the `q8` and `f32` pins,
+`test_pocket_quiet_floor`'s two lanes, compared after the block), the served seats' cells a file each
+(`test_pocket_codec_metal_served`, `test_pocket_frames_metal_served`, the prompt seat's served leg) and, on the q8 file,
+`test_pocket_frames_after_model_drop`; `test_pocket_languages`, `test_pocket_small_models` (the voice-state cap its
+subtest on the 18M file), `test_pocket_small_refl` and `test_pocket_no_encoder` (the completion cell its subtest on the
+one-voice file's image form, the two 18M files' speech compared after their blocks) a literal block a file. The cells
+that hold several lanes or files at once own their loads (`own_load`: `test_pocket_q8_file`, `test_pocket_kq_file`,
+`test_pocket_prepared_prompt_transfer`), as does
+`test_pocket_from_memory` (a reload from bytes it bakes).
+`test_tts_facade.das` - stocked suite, every cell model-free: the sentence chunker (the reference
 driver's boundary rule, the cap counted in codepoints, the hard split of a whitespace-free run,
 the appended comma as Kitten's driver rule and the bare text Kokoro's sends), the normalizer the
 facade exposes (`tts_normalize`: abbreviation, decimal, money, clock, date, ordinal, percentage,
@@ -5422,9 +5556,10 @@ one, and the harmonic source's noise stream on a hand-built decoder (a captured 
 the reference's order - phases, then normals row by row - against the phases from
 `styletts2_draw_noise` plus the source's own per-window draw, sample-identical; another seed
 moving most samples; the window knob read back from the carry's stride at the default, the whole
-run and five frames, each speaking the same samples; a negative window refused by name); model-gated
-(`kitten-nano.gguf` through `model_available` + the front-end
-packs): the streaming form's chunks concatenate to the buffered synthesis sample for sample, one
+run and five frames, each speaking the same samples; a negative window refused by name).
+`_tts_facade_cells.das` - the facade's cells on a loaded kitten-nano (`tts_facade_kitten_cells`, run on the image form
+of `test_tts_kitten.das`'s `test_kitten_nano` block; each skips without the phoneme pack beside the file, and the release
+cell, last, puts the chunk cap back): the streaming form's chunks concatenate to the buffered synthesis sample for sample, one
 synthesis at one lane and the other at the box's lanes, the phonemizer on the corpus rail, the
 model-keyed chunker's Kitten arm (the driver's comma - the arm no model-free cell reaches), the
 language form of `tts_phonemize` - the declared language reads as the bare form does, an
@@ -5490,7 +5625,10 @@ explains). The whole rail runs under `with_reference_f32_tile` (`_f32_tile_pin.d
 GEMM on `f32_batch_tile`'s declared fallback through the engine's f32 tile pin (`set_f32_tile_pin`), a
 seat of its own ahead of the float-batch override, so a sidecar crowning another permutation moves no bar
 and the rail holds under `DASLLAMA_ACCEL=1` - only the f32 tile is pinned, every other kernel keeps its
-stamp, and the pin is put back however the block leaves, a panic included. The quant matrices:
+stamp, and the pin is put back however the block leaves, a panic included. The rail's cells run on one form of
+the model at a time (`styletts2_parity_cell`, `styletts2_synthesis_cell`), the forms a voice's block loads through
+`styletts2_form` and a Pocket file's through `pocket_form`; `facade_smoke_cell` is the facade smoke on a loaded image
+form. The quant matrices:
 `test_quant_mints` runs a conv minted in the K-quant form (Q4_K, Q5_K, Q6_K; forward, transposed and
 channel-major; stride 1 to 10; a stacked row padded to 256 and one on it; disk-order and repacked
 planes) against the f32 conv over the weights its own planes dequantize to at the q8 dot-envelope
@@ -5696,14 +5834,22 @@ q4_0 tier), classic/flash agreement, and the flag-reset bit-exactness; plus the 
 bit-exact, flash tolerance) and the per-query mask direction inside one eval; plus the deepstack
 wide-row rail (stamped `n_deepstack`): zero-tail wide == narrow bit-exact, nonzero tails move the
 logits, slice 0 vs slice 2 add at different depths, no stale plane after the quantum; stories15M
-fixture (`test_prefill.das`'s `test_flash_fp32` / `test_flash_q8`), skips without it.
+fixture (`test_prefill.das`'s `test_flash_fp32` / `test_flash_q8`), skips without it. The checkpoint loads once a
+form in the file's one block (`test_attn_span_stories15m`, `with_model_once_at` under the llama2.c folder): the float
+weights carry every cell but the q4_0 requant's, and a cell that stamps the toy's config puts it back.
 `test_cpu_prefill_tripwire.das` - the CPU-prefill guard: an undeclared prefill trips - span,
 causal, MROPE-quantum, and DEEPSTACK-quantum alike (the metal rail serves all four, so a
 CPU-served one is a silent fallback);
 same stories15M fixture, deliberately never calls `allow_cpu_prefill()` (which is why it
 cannot live in test_attn_span - that file arms it in `[init]`). Metal-capable builds only;
 plain dastest only.
-`test_vision_chat.das` - stocked suite; the image chat turn end to end, one pair per vision
+`test_vision_chat.das` - stocked suite; the gemma-3-12b pair's blocks (`test_vision_chat_gemma3_12b_pair`: the large-tier
+decoder's block first, the mmproj's nested in it). The image chat turn's cells are `_vision_chat_cells.das`'s, each run
+from its tower's block with the decoder's block nested in the tower's `image` form: `test_gemma4uv.das` (the 12B
+gemma4uv pair), `test_gemma4v.das` (the two E2B pairs), `test_gemma3v.das` (gemma-3-4b), `test_qwen3v.das` (the Omni
+pair and the showcase; the 4B deepstack pair and the rows seam), `test_qwen25v.das` (Qwen2.5-Omni and the plain-chat
+render). A decoder loads on a CPU form asked alone (`cpu_cells_form`), and a chat hands its tower back to the form.
+The cells cover the image chat turn end to end, one pair per vision
 carrier plus the showcase (the 12B pairs and the Omni pair skip by name on a box whose RAM is
 short of their served planes - `box_ram_gb`, the container's limit where one caps the process -
 since a 12B Q4_K_M serves 45 GB at f32 on the CPU chain): the 12B gemma4uv pair (the cats fixture,
@@ -5723,7 +5869,7 @@ embedder walk token-for-token; the seam lcpp_bench prices, where a hand-splice c
 decoders a narrow scrambled span), the Qwen2.5-Omni-3B qwen25v pair (small tier - the window ViT +
 the qwen2vl NON-interleaved MROPE decoder; the vocab spells the span markers
 `<|vision_bos|>`/`<|vision_eos|>`, resolved by the chat layer's vocab-driven fallback) plus the
-`test_omni_showcase` cell in the same file (one Omni session: an image turn, then a text turn
+`test_omni_showcase` cell (one Omni session: an image turn, then a text turn
 whose answer needs the image turn across the mrope position delta; the chat AudioTower serves the
 whisper-class families only): the prompt stream shape around the splice (marker ids, media-first,
 span length from the geometry) and the greedy caption, logged in full. NOT token-parity with
@@ -5777,9 +5923,9 @@ that carries no tag; a file no row holds - a tower, a speech model, a fixture - 
 filter. Family tokens: `llama` (`--suite decode`, `prefill`, `matrix` and
 `coverage`, plus the image `smol`, `untied`, `metal` and `metal-untied` arms and the `image-vulkan` `vulkan` arm),
 `qwen2`, `qwen3`, `phi3`,
-`gemma2`, `gemma3`, `gemma4`, `qwen3moe`, `gemma4moe`, `gptoss`, `qwen35`, `qwen35moe`, `qwen2moe`, `qwen4exp` (the support-matrix family cells; `qwen35` also tags `test_vulkan_mint.das`, `test_metal_batched_row.das` and the `dflash-27b-*` arms of `test_dflash_drafter.das`), `gemma`,
+`gemma2`, `gemma3`, `gemma4`, `qwen3moe`, `gemma4moe`, `gptoss`, `qwen35`, `qwen35moe`, `qwen2moe`, `qwen4exp` (the support-matrix family cells; `qwen35` also tags `test_vulkan_mint.das`, `test_metal_batched_row.das` and the `dflash-27b-*` arms of `test_dflash_drafter.das`; `qwen3` and `qwen35` also tag the chat decoder cells of `test_nmt.das`; `gemma3`, `gemma4`, `gemma4e` and `qwen3` the image chat decoder cells under the vision tower blocks), `gemma`,
 `ultravox`, `whisper`, `voxtral`, `parakeet`, `gigaam`, `qwen3a`, `canary`, `gemma4a` (image suite arms),
-`gemma3v`, `qwen25v`, `qwen3v` (the coverage census tower rows; `gemma3v` also the image suite's `gemma3v` arm), `gemma4v` (the image suite's
+`gemma3v`, `qwen25v`, `qwen3v` (the coverage census tower rows and each family's tower blocks in the vision test files; `gemma3v` also the image suite's `gemma3v` arm), `gemma4v` (the gemma4v and gemma4uv tower blocks, and the image suite's
 `gemma4v`, `gemma4uv` and `gemma4uv-metal` arms), `kitten` (the image suite's
 kitten arm), `kokoro`, `pocket` (the coverage census TTS rows), `vad` (the coverage census silero VAD row), `bergamot` (the image suite's
 bergamot arm and the coverage census Bergamot row, ru-en tiny on the Metal seat),
