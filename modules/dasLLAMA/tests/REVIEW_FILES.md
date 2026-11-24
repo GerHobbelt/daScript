@@ -6,6 +6,10 @@ doc: `../ARCHITECTURE.md`.
 **A diff that adds or moves a `[test]` here applies `tests/REVIEW.md` (repo root) too, with this
 folder's `REVIEW.das` as its gate; a diff that weakens it is a defect.**
 
+**A test or a cell a diff moves to another file, its text unchanged or not, is moved: every rule of
+`REVIEW.md` (beside this file) or a companion beside it that a diff adding or moving a test or a
+cell triggers binds it, whether or not the move reaches the cell.**
+
 **A `[test]` a diff adds or moves into a file that an `--arm` suite lists (every `run.das` suite but
 `model-free`, `gpu-kernels` and `stocked`) gates each model-loading cell on `arm_on(t, name)`
 (`_model_tier.das`) with that suite's arm; a test with no arm goes into a `model-free`,
@@ -62,3 +66,14 @@ its module and JIT caches, so the file compiles that program once instead of onc
 
 **A `standalone` reason here that says the test loads a model is a defect - the test goes to
 its topic's file.** A cell frees its model before it returns.
+
+**A function in a file of this folder that requires a module behind an optional `require ?<mod>`
+never names that module's types in its signature - leave a parameter that would carry one
+untyped, and drop a return type that would name one.** A signature cannot sit inside a
+`static_if`, so a build without the module fails the compile on it.
+
+**A function in a file of this folder that requires a module behind an optional `require ?<mod>`,
+and that has no untyped parameter, names anything that module declares only inside a
+`static_if` branch that compiles only where `<mod>` exists.** In a build without the module a
+fully typed function is inferred anyway; one with an untyped parameter is inferred only at a call
+site, which its caller has already guarded.

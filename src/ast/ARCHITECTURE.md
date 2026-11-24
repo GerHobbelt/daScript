@@ -5,7 +5,8 @@ that a rule cites; `ARCHITECTURE_INFER.md` the inference mechanisms code cites, 
 host-built programs, `ARCHITECTURE_GC.md` gc roots, `ARCHITECTURE_SHARED.md` shared-module promotion,
 `ARCHITECTURE_MODULE_SCAN.md` the module scan and the descriptor manifest, `ARCHITECTURE_INLINE.md`
 the inliner's conditional call lowering, `ARCHITECTURE_LIBRARIES.md` which library a source links into,
-`ARCHITECTURE_LOOP_SOURCE.md` a value made in a loop header.
+`ARCHITECTURE_LOOP_SOURCE.md` a value made in a loop header, `ARCHITECTURE_ALIASING.md` in-place
+builds and what the alias pass counts as a read of the target.
 The rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}
@@ -145,7 +146,10 @@ come back with it; the symbol state its passes compute lives on its own
 untouched. One recursive mutex serializes every late require in the process. The late walk is
 a compile of its own and never joins another compile's stream: under `CodeOfPolicies::module_cache`
 it reads and writes its own `ModuleFileCache` at the default path keyed by the target's file, as a
-script's `compile_file` does. A module whose parse failed pushes no record.
+script's `compile_file` does - less the host's script arguments
+(`src/builtin/ARCHITECTURE.md#default-module-cache-path`): the target compiles the same whichever
+script requires it, so every script a host runs under one set of flags reads one record. A module
+whose parse failed pushes no record.
 
 The late walk compiles with `ignore_shared_modules` off, whatever its caller set. That policy
 makes the parser read `module X shared` as not shared, and a late require's target must be
@@ -250,6 +254,20 @@ new candidate and changes no side-effect flags, so one dirty re-infer is the fix
 and `optimizeProgram`, so what a `fixup()` generates - the shader-blob globals dasGlsl, dasSpirv
 and dasMetal fill - is folded and optimized like ordinary code. A call-shaped initializer a
 fixup sets is uninferred; the gated dirty re-infer resolves it before `foldUnsafe`.
+
+## What the lint switch turns off (`Program::lint`, `ast_lint.cpp`) {#lint-switch}
+
+`options lint = false` and the `no_lint` policy turn off two things: the lint macros modules
+register, and the compiler's style rules - an unused function argument, an unused block argument,
+a call to a deprecated function, a write to a nameless temporary. Every other check in
+`Program::lint` runs whatever the switch says. `checkSideEffects` runs first; `LintVisitor`
+reports what inference leaves to it - a control path that returns no value, a duplicate key in a
+table literal, a type past the 2 GB limit, two lookups into one table in one statement - and
+enforces every other policy a host sets, `no_unsafe`, `no_global_variables`, `no_global_heap`
+and `no_init` among them; the option check rejects an unknown option name; `Program::unsafe` is
+set from the same walk. The switch silences advice, never an error the language defines, so a
+module that compiles with the switch on compiles to the same program with it off, and a host
+reads the same `unsafe` answer either way.
 
 ## Devirtualization (`ast_devirtualize.cpp`) {#devirtualization}
 

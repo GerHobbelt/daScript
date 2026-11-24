@@ -119,9 +119,48 @@ class ExtendedMatrix(unittest.TestCase):
         cells = ci_matrix.extended_cells(False)
         self.assertEqual([(c["target"], c["role"]) for c in cells], [("linux", "core"), ("linux", "modules")])
 
-    def test_nightly_is_one_full_job_per_platform(self):
+    def test_nightly_is_one_full_job_on_linux_and_two_halves_on_windows(self):
         cells = ci_matrix.extended_cells(True)
-        self.assertEqual([(c["target"], c["role"]) for c in cells], [("linux", "all"), ("windows", "all")])
+        self.assertEqual([(c["target"], c["role"]) for c in cells],
+                         [("linux", "all"), ("windows", "all_core"), ("windows", "all_modules")])
+
+    def test_every_role_names_a_group_and_the_two_halves_make_the_whole(self):
+        with open(os.path.join(HERE, "CMakeLists.txt"), encoding="utf-8") as f:
+            text = f.read()
+        for nightly in (False, True):
+            for cell in ci_matrix.extended_cells(nightly):
+                self.assertIn("das_lane_group(run_extended_%s " % cell["role"], text)
+        self.assertIn("set(_extended_all_modules ${_extended_all})\n"
+                      "list(REMOVE_ITEM _extended_all_modules ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_NIGHTLY})\n"
+                      "set(_extended_all_core ${_extended_all})\n"
+                      "list(REMOVE_ITEM _extended_all_core ${_extended_all_modules})\n", text)
+        self.assertRegex(text, r"das_lane_group\(run_extended_all_core \"[^\"]+\" \$\{_extended_all_core\}\)")
+        self.assertRegex(text, r"das_lane_group\(run_extended_all_modules \"[^\"]+\" \$\{_extended_all_modules\}\)")
+
+    def test_only_a_lane_that_runs_the_aot_subset_builds_it(self):
+        """Every dastest target depends on dastest_cache_guard, so a binary it hashes is a binary
+        every extended cell builds. The subset binary is hashed by a guard of its own, over a
+        folder inside the cache: the main guard's drop takes it too, and the slot carries it."""
+        tree = os.path.dirname(HERE)
+        with open(os.path.join(tree, "CMakeLists.txt"), encoding="utf-8") as f:
+            top = f.read()
+        hashed = top.split("set(_das_test_binaries)", 1)[1].split("endforeach()", 1)[0]
+        self.assertIn("foreach(_t daslang ", hashed)
+        self.assertNotIn("test_aot", hashed)
+        self.assertIn("add_dependencies(dastest_aot_cache_guard dastest_cache_guard test_aot_subset)", top)
+        self.assertIn("-DDIR=${DAS_TEST_AOT_CACHE_DIR}", top)
+        # a configure without the AOT tests has no subset binary to guard
+        self.assertIn("    if(TARGET test_aot_subset)\n        set(_aot_identity ", top)
+        self.assertIn("-E sha256sum $<TARGET_FILE:test_aot_subset> > ${_aot_identity}\n", top)
+        # the guard script reads the last identity under this one name
+        self.assertIn("-E copy ${_aot_identity} ${DAS_TEST_AOT_CACHE_DIR}/binary_identity.txt)\n", top)
+        with open(os.path.join(tree, "cmake", "das_lane.cmake"), encoding="utf-8") as f:
+            self.assertIn("set(DAS_TEST_AOT_CACHE_DIR ${DAS_TEST_CACHE_DIR}/aot_subset)\n", f.read())
+        with open(os.path.join(tree, "tests", "CMakeLists.txt"), encoding="utf-8") as f:
+            run = f.read().split("add_das_target(run_tests_aot_subset", 1)[1].split(")\n", 1)[0]
+        self.assertIn("--cache-dir ${DAS_TEST_AOT_CACHE_DIR}", run)
+        self.assertIn("DEPENDS test_aot_subset dastest_aot_cache_guard", run)
+        self.assertNotIn("${DAS_TEST_CACHE_DIR}", run)
 
     def test_the_macos_only_check_rides_the_build_lane(self):
         # the extended checks have no macOS cell, so the one check cmake gives to APPLE alone has
@@ -139,8 +178,8 @@ class ExtendedMatrix(unittest.TestCase):
 
 
 class WorkflowShapes(unittest.TestCase):
-    """The workflows consume the matrices through pre_job; the role split must keep the nightly
-    `all` role running every step."""
+    """The workflows consume the matrices through pre_job; the role split must leave every step
+    running in some nightly job of each platform."""
 
     def read(self, name):
         with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
@@ -161,15 +200,33 @@ class WorkflowShapes(unittest.TestCase):
             self.assertFalse(re.search(r"^  schedule:", text, re.M), "%s carries a cron of its own" % name)
             self.assertFalse("uses: ./.github/workflows/nightly_issue.yml" in text, "%s files its own nightly issue" % name)
 
-    def test_role_conditions_exclude_one_role_only(self):
+    def test_role_conditions_only_exclude(self):
         # `matrix.role == 'core'` would drop the step from the nightly `all` job; the only admitted
         # spelling names the role a step does NOT run in
         text = self.read("extended_checks.yml")
-        refs = re.findall(r"matrix\.role\s*(==|!=)\s*'([a-z]+)'", text)
+        refs = re.findall(r"matrix\.role\s*(==|!=)\s*'([^']*)'", text)
         self.assertTrue(refs, "extended_checks.yml carries no role conditions")
         for op, role in refs:
             self.assertEqual(op, "!=", "matrix.role %s '%s'" % (op, role))
-            self.assertIn(role, ("core", "modules"), "matrix.role %s '%s'" % (op, role))
+            self.assertIn(role, ("core", "modules", "all_modules"), "matrix.role %s '%s'" % (op, role))
+
+    def test_one_job_of_a_slot_saves_it(self):
+        # jobs of one platform share a slot key; the module-suite job of each pair leaves the save
+        # and the prune to the other, so two jobs never write one key
+        text = self.read("extended_checks.yml")
+        steps = text.split("- name:")
+        conditioned = [step.split("\n", 1)[0].strip() for step in steps if "matrix.role !=" in step]
+        self.assertEqual(conditioned, ['"Save sccache objects"', '"Prune older sccache slots"'])
+        for step in steps:
+            if "matrix.role !=" in step:
+                self.assertIn("matrix.role != 'modules' && matrix.role != 'all_modules'", step)
+        for nightly in (False, True):
+            by_target = {}
+            for cell in ci_matrix.extended_cells(nightly):
+                by_target.setdefault(cell["target"], []).append(cell["role"])
+            for target, roles in by_target.items():
+                savers = [r for r in roles if r not in ("modules", "all_modules")]
+                self.assertEqual(len(savers), 1, "%s: %s" % (target, roles))
 
     def test_every_cache_restore_runs_on_the_cron_too(self):
         # the nightly cells are the slow ones; a restore gated off `schedule` is the old cold-build
@@ -199,7 +256,7 @@ class WorkflowShapes(unittest.TestCase):
         step = self.read("build_matrix.yml").split('- name: "Nightly Tests"', 1)[1].split("- name:", 1)[0]
         self.assertIn("      if: matrix.cmake_preset == 'Release' && matrix.sanitizers == 'none'"
                       " && matrix.fast_math != 'ON' && inputs.lane == 'build_nightly'\n", step)
-        tests_cmake = self.tests_cmake()
+        tests_cmake = self.read_tests_cmake()
         self.assertIn("        elseif(DAS_FAST_MATH)\n"
                       "            set(_DAS_JIT_TEST_DIRS ${_DAS_FAST_MATH_JIT_DIRS})\n", tests_cmake)
         self.assertIn("    if(DAS_FAST_MATH)\n"
@@ -215,7 +272,7 @@ class WorkflowShapes(unittest.TestCase):
                       " ${MATH_AOT_GENERATED_SRC} ${MATH_MODULES_AOT_GENERATED_SRC})\n"
                       "    add_dependencies(test_aot_subset test_aot_math test_aot_math_modules)\n", aot_cmake)
 
-    def tests_cmake(self):
+    def read_tests_cmake(self):
         with open(os.path.join(os.path.dirname(HERE), "tests", "CMakeLists.txt"), encoding="utf-8") as f:
             return f.read()
 
@@ -225,7 +282,7 @@ class WorkflowShapes(unittest.TestCase):
         leaves out is an arm no JIT run reaches."""
         listed = re.search(r"set\(_DAS_FAST_MATH_JIT_DIRS\)\nforeach\(_dir ([a-z_ ]+)\)\n"
                            r"    list\(APPEND _DAS_FAST_MATH_JIT_DIRS \$\{PROJECT_SOURCE_DIR\}/tests/\$\{_dir\}\)\n",
-                           self.tests_cmake())
+                           self.read_tests_cmake())
         self.assertIsNotNone(listed)
         tests = os.path.join(os.path.dirname(HERE), "tests")
         with_arm = set()

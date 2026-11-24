@@ -11,9 +11,9 @@ overload receives, wherever that string is written, applies `REVIEW_TOKENIZER.md
 file) too.**
 
 **A diff that touches a `followup_*.md`, an `ARCHITECTURE*.md` or a `HOW_TO_*.md` under this folder,
-removes or rewrites the problem a `followup_*.md` row states, renames an identifier a `followup_*.md` row
-names, adds a file under `dasllama/`, or adds a STYLE037/STYLE038 suppression anywhere under this folder
-applies `REVIEW_DOCS.md` (beside this file) too.**
+removes or rewrites the problem a `followup_*.md` row states, renames, moves or deletes an identifier
+or a file a `followup_*.md` row names, adds a file under `dasllama/`, or adds a STYLE037/STYLE038
+suppression anywhere under this folder applies `REVIEW_DOCS.md` (beside this file) too.**
 
 **A diff that adds, changes or drops a check in a `REVIEW.das` under this folder, adds or removes a
 name in a check's licensed set - the names a check does not flag - or changes a literal a check
@@ -24,18 +24,18 @@ changes which candidates a race times, or picks a numeric threshold by a race ap
 `REVIEW_RACE_PICKS.md` (beside this file) too.**
 
 **Wherever it lives, each of these answers to this folder's `benchmarks/REVIEW.md` beside its own
-folder's checklist: code that times a run on its own clock (not a spawned child's) and hands the
-wall or rate back as its result (a file printing it, or a function returning it to its caller); a
-kernel race - a run timing two kernel variants (arms) against each other in one process; a file
-`benchmarks/lcpp_bench.das` requires directly.**
+folder's checklist: code whose result - a file printing it, or a function returning it to its caller -
+is a wall or rate it timed on its own clock (not a spawned child's), not a time it reports beside the
+work it does; a kernel race - a run timing two kernel variants (arms) against each other in one
+process; a file `benchmarks/lcpp_bench.das` requires directly.**
 
-**A diff that writes a measured number down - into `PERF_LEDGER.md`, a checked-in doc outside
-`site*/` (repo root), a code comment, checked-in data a run produced, a commit message, or a PR
-body - or adds a serving path or moves an existing one onto other code, or changes what a
-measured or served run with no flags and no environment variables set computes (a change only to
-when, or in what order, it does the same work does not route), applies `REVIEW_MEASUREMENT.md`.**
-A serving path is the end-to-end route a run takes from prompt to tokens; its compile tier
-(interpreted, JIT, AOT) and its cross target (a build for another platform) are part of it.
+**A diff that writes a measured number (not one file's size or hash) down - into `PERF_LEDGER.md`, a
+checked-in doc outside `site*/` (repo root), a code comment, checked-in data a run produced, a commit
+message, or a PR body - or adds a serving path or moves an existing one onto other code, or changes what
+a measured or served run with no flags and no environment variables set computes (a change only to when,
+or in what order, it does the same work does not route), applies `REVIEW_MEASUREMENT.md`.** A serving
+path is the end-to-end route a run takes from prompt to tokens; its compile tier (interpreted, JIT, AOT)
+and its cross target (a build for another platform) are part of it.
 
 **A diff that does any of these, wherever it puts it, applies `REVIEW_HOT_PATH.md` (beside this
 file) together with this list: adds a kernel, loop or call path the runtime re-enters once per
@@ -216,11 +216,11 @@ once and pass it; a guard that a `[cold_path]` callee repeats from every one of 
 in the callers and leaves the callee.** An edit to one copy leaves the other answering by the rule
 the edit replaced.
 
-**Logic or a named constant that two files in one folder both use, and that neither the language nor
-the test contract forces them to restate (a test's CPU reference copy of the arithmetic it checks is
-forced; one predicate written over an enum and again over its int value is not), lands once - in a
-file both already require, or in a new file both require when they share none - never as a second
-copy.** Two spellings drift apart on the first edit to one.
+**Logic or a named constant that two definitions in one folder, in one file or two, both use and that
+neither the language nor the test contract forces them to restate (a test's CPU reference copy of the
+arithmetic it checks is forced; one predicate written over an enum and again over its int value is not),
+lands once - in the file they share, a file both already require, or a new file both require when they
+require no common file - never as a second copy.** Two spellings drift apart on the first edit to one.
 
 **A piece that two folders both need, neither containing the other, lands in the folder that owns
 the concern, and the other folder requires it - never a copy in each.**
@@ -229,11 +229,11 @@ the concern, and the other folder requires it - never a copy in each.**
 without first proving both stdin and stdout are terminals is a defect - emit the question as
 a `@sidecar` event instead.** A supervised or piped boot must never block on input.
 
-**A print or log of an elapsed interval in an engine file (`dasllama/`) outside the profiling
-rails (`profile_tag` / `profile_marker`, `prof_add`, `asr_prof_add`, or a log `DASLLAMA_GPU_PROF`
-gates; `ARCHITECTURE_MEASUREMENT.md#sanctioned-instrumentation-rails`) that can fire more than
-once per model load, or more than once per process where it runs outside any load, is a defect -
-route it through a rail.**
+**A print or log of an elapsed interval in an engine file (`dasllama/`) outside the profiling rails
+(`profile_tag` / `profile_marker`, `prof_add`, `asr_prof_add`, or a log `DASLLAMA_GPU_PROF` gates;
+`ARCHITECTURE_MEASUREMENT.md#sanctioned-instrumentation-rails`) that can fire more than once per
+model load, or more than once per daslang `Context` (one script execution context) where it runs
+outside any load, is a defect - route it through a rail.**
 
 **In an engine file (`dasllama/`), a clock value that changes what the program DOES - control
 flow, eviction, a generated name; not a reported wall-clock time or a best-of reduction over
@@ -248,10 +248,10 @@ can depend on - what it calls, types, requires or parses (facade functions, CLI 
 knobs, file formats, defaults, what the installed SDK lets a program `require`) - plus the in-repo
 rig and tool surface: any output another tool parses. A console-only diagnostic is not user-facing.
 
-**A diff that falsifies a statement in checked-in text under this folder - docs, `//!` docstrings,
-`//` comments, or string data, any language - or in a document outside this folder whose own
-checklist routed this diff here, updates that text in the same change** - no lint reads text no
-`[arch]` cites.
+**A diff that falsifies a statement of what the tree holds or does now in checked-in text under this
+folder - docs, `//!` docstrings, `//` comments, or string data, any language - or in a document
+outside this folder whose own checklist routed this diff here, updates that text in the same change**;
+no lint reads text no `[arch]` cites. A record naming its run by a date or a commit is no such statement.
 
 **Weakening `dasllama_lint` (`dasllama/dasllama_lint.das`) - the compile-time check that a
 consumer requires only this module's public entry modules, matched by the resolved file's

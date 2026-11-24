@@ -10,13 +10,15 @@ puts it.**
 **A diff that touches a cell `REVIEW_PINNED_GATES.md` (beside this file) pins, or any cell of a
 file it pins whole, or changes which `run.das` suites list one, applies that checklist too.**
 
-**A diff that adds, moves, merges, renames or removes a test file or a `[test]` applies
-`REVIEW_FILES.md` (beside this file) too - where a test lives, what the runner's file names keep.**
+**A diff that adds, moves, merges, renames or removes a test file or a `[test]`, or adds an optional
+`require ?<mod>` to a file, or adds or changes a function in a file that has one, applies
+`REVIEW_FILES.md` (beside this file) too - where a test lives, what the runner's file names keep,
+what an optional require allows.**
 
-**A diff that adds or changes an assert whose expected value restates or reads something
-maintained outside its cell, or whose expected value a checked-in table names as its evidence,
-applies `REVIEW_PINNED_GATES.md` (beside this file) too.** A bar on a compare whose two sides
-the cell computes is never such a value, whatever model file it was measured on.
+**A diff that adds or changes an assert whose expected value restates or reads something that can
+change while nothing in this repository changes, or whose expected value a checked-in table names as
+its evidence, applies `REVIEW_PINNED_GATES.md` (beside this file) too.** A bar on a compare whose
+two sides the cell computes is never such a value, whatever model file it was measured on.
 
 **A cell that calls - in its own code or through a helper - a `../dasllama/` call that sets a
 module or process global a later load, route choice or kernel dispatch reads (that property is
@@ -31,6 +33,10 @@ CPU run against a GPU run among them - applies `REVIEW_LANE_PINS.md` (beside thi
 audio samples - compares an encoder's output rows against a second source, or compares ASR
 transcripts, applies `REVIEW_MEDIA_CELLS.md` (beside this file) too.**
 
+**A diff that adds or moves a cell that skips or picks its assert or bar on a condition, adds or
+changes such a condition, or changes the body of a function in this folder that such a condition
+calls, applies `REVIEW_SKIPS.md` (beside this file) too.**
+
 A cell is one `t |> run` subtest, or a `[test]` function that runs no subtest, and owns the asserts
 of every helper it calls; a test file is a `.das` dastest runs - one holding a `[test]` function, or
 one whose `cant_`, `failed_` or `invalid_` prefix makes its compile the assertion. A gate function
@@ -38,27 +44,28 @@ is a named function a cell of a `test_*_kernels.das` file calls to compare one k
 CPU oracle. A file's `CLAUDE.md` entry is every `CLAUDE.md` clause stating a fact about the file
 (named with or without its `.das` suffix), one of its cells, or one of its gate functions, wherever
 in `CLAUDE.md` the clause sits; a brace list naming several files at once
-(`test_metal_{prefill,decode}_kernels`) or a suite roster states none. A compare's two sides are
-the two computations whose mismatch reds the assert; a reference that only decides where the
-compare stops is neither side. A bound assert is a compare of two computed sides, or a measured
-quality figure against a tolerance; a floor on a capacity, a configuration or a roster size is not
-one, nor is an index guard or a route counter. A stocked artifact is a file a test reads from under
-`models_dir()` that neither this repo's build nor its tests produce - model files, mmprojs,
-front-end packs, image fixtures, oracle dumps. An area is a name in `run.das`'s `AREAS` list,
-standing for the files `run.das`'s `area_tests` returns for it. A box fact is a condition one box
-or run mode meets and another does not: the device or its memory, whether the build carries a
+(`test_metal_{prefill,decode}_kernels`) or a suite roster states none. A compare's two sides are the
+two computations whose mismatch reds the assert; a reference that only decides where the compare
+stops is neither side. A bound assert is a compare of two computed sides, or a measured quality
+figure against a tolerance; an exact compare - equality of ids, an argmax or an integer count, with
+no tolerance in either side's computation - is not one; a float compare, bit-exact or not, and a
+miss count of a tolerant compare are. Nor is a floor on a capacity or a configuration, a compare of
+entry counts or roster sizes, an index guard or a route counter. A stocked artifact is a file a test
+reads from under `models_dir()` that neither this repo's build nor its tests produce - model files,
+mmprojs, front-end packs, image fixtures, oracle dumps. An area is a name in `run.das`'s `AREAS`
+list, standing for the files `run.das`'s `area_tests` returns for it. A box fact is a condition one
+box or run mode meets and another does not: the device or its memory, whether the build carries a
 module (`typeinfo module_exists` or `typeinfo builtin_module_exists`), the value of an environment
 variable or runner flag the run reads, the value a tune companion returns (a function whose body is
 the winner the `[tune]` framework picked for this box), a host toolchain, or a stocked artifact's
-presence. A change reaches a test file or a cell when it alters anything its result depends on -
-its test file, a shared helper, engine code it exercises, an in-tree fixture or corpus it reads, or
-a name it asserts on; an edit that changes only whitespace or comments, or that moves code with its
+presence. A change reaches a test file or a cell when it alters anything its result depends on - its
+test file, a shared helper, engine code it exercises, an in-tree fixture or corpus it reads, or a
+name it asserts on; an edit that changes only whitespace or comments, or that moves code with its
 text unchanged and adds or drops only the `require` lines the move needs, reaches none. These
-definitions bind the `REVIEW_*.md` companions
-beside this file wherever a companion does not define the term itself; a diff that changes one
-changes each companion's word-for-word copy of it too. A kernel-unit cell, a kernel class and a CPU
-oracle are as `REVIEW_KERNEL_CELLS.md` (beside this file) defines them; an encoder is as
-`REVIEW_MEDIA_CELLS.md` defines it.
+definitions bind the `REVIEW_*.md` companions beside this file wherever a companion does not define
+the term itself; a diff that changes one changes each companion's word-for-word copy of it too. A
+kernel-unit cell, a kernel class and a CPU oracle are as `REVIEW_KERNEL_CELLS.md` (beside this file)
+defines them; an encoder is as `REVIEW_MEDIA_CELLS.md` defines it.
 
 **A test file in this folder whose cells cannot hold under `DASLLAMA_CPU_PREFILL=1` says so in its
 header (its top comment block) and joins the list of files that sit in no suite (`exempt` in
@@ -85,16 +92,19 @@ model-gated suite's cells skip, and a run of skips is not the coverage the suite
 of it true of the file as added.**
 
 **A diff that adds a cell or a gate function to a file, or a function to a `_*.das` fixture module
-in this folder, whose `CLAUDE.md` entry names every one of that kind, states how many there are, or
-states a fact of every one of them ("every", "each", "all"), adds the new one to each such list,
-corrects each such count, and corrects each such clause the new one makes false, in the same
-change, every clause it adds or corrects true of the file as the diff leaves it.**
+in this folder, whose `CLAUDE.md` entry names every one of that kind the file held before the diff,
+whether or not the entry claims to, states how many there are, or states a fact of every one of them
+("every", "each", "all"), adds the new one to each such list, corrects each such count, and corrects
+each such clause the new one makes false, in the same change, every clause it adds or corrects true
+of the file as the diff leaves it.**
 
-**A diff that removes, moves or renames a cell or a gate function, or changes a cell's suite, its
-skip condition, or any fact a `CLAUDE.md` entry states about it - the class it dispatches, the
-shapes, lengths, formats or lanes it sweeps, the predicate an assert reads, the bar it holds, its
-controls - corrects in the same change the `CLAUDE.md` entry of every test file running the cell,
-counts and skip clauses included.**
+**A diff that removes, moves or renames a cell or a gate function, or changes a cell's suite, the
+model-size tier it runs under (the files it loads total at or below `MODEL_TIER_CEILING_BYTES`, or
+above it), its `--category`, whether it loads a layer cut (a model file holding a subset of a
+carrier's blocks), its skip condition, or any fact a `CLAUDE.md` entry states about it - the class
+it dispatches, the shapes, lengths, formats or lanes it sweeps, the predicate an assert reads, the
+bar it holds, its controls - corrects in the same change the `CLAUDE.md` entry of every test file
+running the cell, counts, skip clauses and tier, category and cut wording included.**
 
 **A diff that adds a function to a `_*.das` fixture module in this folder, removes or renames one,
 changes what one does, or removes its last caller makes every `CLAUDE.md` clause stating a fact
@@ -125,15 +135,6 @@ returns without asserting registers `t |> skip` there; `feint` is a print, not a
 
 **A cell whose claim holds only where a box fact holds registers its skip on that fact before
 the asserts that need it - never a failure.**
-
-**A cell's skip condition, and any condition that picks a cell's assert or bar by something
-other than an input the cell sets itself (a format, a shape, a loop value) or a constant table a
-file of this folder declares, queries a box fact directly - a device query, a `typeinfo` module
-check, an environment read, a tune companion's return, a toolchain probe, a stocked artifact's
-presence - and never tests a registry a `register_*` call fills, or the presence or content of a
-file that the build, a mint or a test run writes (a minted `.dlim`, a generated binary, a dump a
-test wrote).** Once the producer is renamed, moved or removed, a condition on its product skips
-the cell on every box, and the suite still passes.
 
 **A cell that loads or gates on a stocked model file - a `.gguf` carrier, its shards, or an mmproj -
 gates through `model_available` (`_model_tier.das`), one call per file; a test that cannot require
@@ -174,13 +175,19 @@ side's argmax decoded piece plus the measured max difference for a logits compar
 fixture and no tokenizer, the ids, one log record a side.** A failure, or a pass that looks
 wrong, must be readable in the log, not only as an id or float difference.
 
-**A size, depth or row count that a cell's name, a comment on or inside the cell or a helper it
-calls, or an assert's text claims, and that the cell does not pass as a literal argument straight
-to the kernel or function under test, is asserted in that cell by an assert on a count only that
-number can produce.** A value set through a knob setter or a config field (`set_mtp_depth`, any
-`set_*` call) is not a literal argument, since the path the cell takes can clamp or ignore it. A
-cap, a resize, or a counter showing a route ran is no such count, and a device's geometry
-(subgroup width, SM count) is no coverage claim.
+**A size, depth or row count - other than a block or layer count of the carrier the cell loads -
+that a cell's name (its `t |> run` label), a comment on or inside the cell or a helper it calls, or
+an assert's text claims, and that the cell does not pass as a literal argument straight to the
+kernel or function under test, is asserted in that cell by an assert on a count only that number can
+produce; one that a `[test]`'s description claims is asserted so by at least one cell that test
+runs.** A value set through a knob setter or a config field (`set_mtp_depth`, any `set_*` call) is
+not a literal argument, since the path the cell takes can clamp or ignore it. A cap, a resize, or a
+counter showing a route ran is no such count, and a device's geometry (subgroup width, SM count) is
+no coverage claim.
+
+**A block or layer count that a cell's name, a `[test]`'s description, a comment on or inside the
+cell or a helper it calls, an assert's text, or a carrier's file name states of the carrier a cell
+loads is asserted on the loaded carrier's own field as loaded or on a count the run produced.**
 
 **An exact compare of a text model's tokens or ids over a prompt whose continuation can tie states
 in the cell what makes its two sides compute bit-identical logits - one shared entry point, an
@@ -215,13 +222,19 @@ loading several families runs only under a filter naming every one of them.** Ki
 two families of one architecture; an untagged test runs under every `--family` filter, each load
 of another family's decoder file skipping inside it.
 
-**A diff that adds or moves a cell in this folder never loads a model file, through any loader but
-the area's `with_cpu_and_gpu_model` call for that file (`_cpu_gpu_model.das`), in a form that call
-or another test of the area already loads on a discrete home - a GPU backend whose device memory is
-not the host's; the cell joins that call, with its form added to the call's forms list, or the one
-test that loads the form.** A form is one load of the file under one set of load-time knobs and one
-load mode; a run area is the set of cells one `with_cpu_and_gpu_model` area name gathers; a load a
-child process makes is its own.
+**A diff that adds or moves a cell in a test file of this folder any of whose cells loads a model on
+a discrete home - a GPU backend whose device memory is not the host's - or changes which model file a
+cell of such a file loads (directly or through a helper's file constant), never loads a model file,
+through any loader but the `with_cpu_and_gpu_model` call that run area's name makes for that file
+(`_cpu_gpu_model.das`), in a form (a device form, or the CPU form a `with_cpu_and_gpu_model` call
+loads beside its device forms) that call or another test of that run area already loads.** A form is
+one load of the file under one set of load-time knobs and one load mode; a run area is the set of
+cells one `with_cpu_and_gpu_model` area name gathers; a load a child process makes is its own.
+
+**In a test file of this folder any of whose cells loads a model on a discrete home, a cell that
+loads a model file in a form a `with_cpu_and_gpu_model` call or another test of its run area already
+loads joins the `with_cpu_and_gpu_model` call of the run area whose area name the cell's file
+passes, with its form added to the call's forms list, or the one test that loads the form.**
 
 **A diff that compares two forms of a `with_cpu_and_gpu_model` call - two loads of its file under
 different load-time knobs or load mode - makes the compare after the call returns, on what the
@@ -238,15 +251,18 @@ carrier above `MODEL_TIER_CEILING_BYTES` (`../dasllama/dasllama_gguf.das`) is a 
 their parity on small models, through pins; a cell whose two sides both run on the device
 streams nothing beside the device's bytes, and the tier does not bind it.
 
-**A cell never changes an environment-read knob - one the running config reads once, at context
-init - for its own process once that process has read it; it passes the value to a child it spawns,
-either as the spawn's environment argument or, for a spawn that inherits the parent's environment,
-by setting the knob right before the spawn and restoring the previous value right after (the empty
-string where it was unset).** A set after that process starts is invisible to a config already read.
+**Only a cell whose claim is about a fresh read of an environment-read knob - one the running config
+reads once, at context init - (a config it builds itself with `env_config`) sets it in its own
+process, reads that fresh config and restores the previous value right after. Any other cell that
+needs another value passes it to a child it spawns, either as the spawn's environment argument or,
+for a spawn that inherits the parent's environment, by setting the knob right before the spawn and
+restoring the previous value right after. Restoring a knob that was unset sets it to the empty
+string.** A set after that process starts is invisible to a config already read.
 
-**A cell that picks its bar, its route or its expected value by an environment-read knob its own
-process has already read - a skip gate on the knob is no such pick - names that knob's value in
-the text a red prints - the cell label or the assert.**
+**A cell that picks its bar, route or expected value (an expected counter among them) by an
+environment-read knob, or by the GPU home the run armed (`DASLLAMA_GPU`, `DASLLAMA_CUDA`), names
+each such knob and its value in the cell label or the assert text; a skip gate on a knob is not such
+a pick.**
 
 **A diff that adds or loosens (lets pass an input the old assert failed) a bound assert in a cell
 that is not a kernel-unit cell, or moves one onto another route, lane or backend, ships in the
@@ -279,14 +295,3 @@ a helper asserts every value it reads finite first, or routes through `_compares
 **A poison control on a tower a GPU driver serves - a run of the gate with a block's weights
 zeroed, which must fail - zeroes that block's GEMM weights in every plane the served route reads
 them from.** A poison the served route never reads passes on a broken kernel.
-
-**A function in a file of this folder that requires a module behind an optional `require ?<mod>`
-never names that module's types in its signature - leave a parameter that would carry one
-untyped, and drop a return type that would name one.** A signature cannot sit inside a
-`static_if`, so a build without the module fails the compile on it.
-
-**A function in a file of this folder that requires a module behind an optional `require ?<mod>`,
-and that has no untyped parameter, names anything that module declares only inside a
-`static_if` branch that compiles only where `<mod>` exists.** In a build without the module a
-fully typed function is inferred anyway; one with an untyped parameter is inferred only at a call
-site, which its caller has already guarded.
