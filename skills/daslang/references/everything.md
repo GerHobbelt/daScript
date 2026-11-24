@@ -1134,6 +1134,7 @@ The DASHV module provides HTTP and WebSocket networking built on top of the `lib
 
 ### WebSocket server lifecycle
 
+- `bound_https_port` - The port the server's HTTPS listener holds: the `https_port` passed to `make_web_socket_server`, or -1 for a server that has no HTTPS listener.
 - `bound_port` - The port the server listens on: the one passed to `make_web_socket_server`, or, when that was 0, the free port the operating system picked.
 - `destroy_web_socket_server` - Releases the server handle.
 - `make_web_socket_server` - Creates a new low-level WebSocket/HTTP server on the given port, optionally with TLS.
@@ -1245,7 +1246,7 @@ The DASHV module provides HTTP and WebSocket networking built on top of the `lib
 
 ### Logging
 
-- `hv_set_log_file` - Sends libhv's own log to a daily file <path>.YYYYMMDD.log (the directory must exist) instead of libhv.YYYYMMDD.log in the working directory.
+- `hv_set_log_file` - Sends libhv's own log to a daily file <path>.YYYYMMDD.log (the directory must exist).
 
 ## openai_common
 
@@ -4178,6 +4179,7 @@ The AST module provides access to the abstract syntax tree representation of das
 
 ### Compilation and file access
 
+- `clone_context` - Clones the simulated `source` context and runs the block with the clone: it shares the code - a JIT link included - and gets globals and heaps of its own with the init script run anew, so a program simulated once serves many independent runs.
 - `compile` - Compiles a daslang program from a source code string using the provided `FileAccess` and `ModuleGroup`, returning a `ProgramPtr` (null on failure).
 - `compile_file` - Compiles a file through `FileAccess` and invokes the block with a success flag, program and diagnostics.
 - `make_file_access` - Creates and returns a new `FileAccessPtr` (`smart_ptr<FileAccess>`) initialized as a default file-system-backed project.
@@ -4494,8 +4496,7 @@ The AST module provides access to the abstract syntax tree representation of das
 
 ### Debug info helpers
 
-- `debug_helper_find_struct_cppname` - Finds a structure in the DebugInfoHelper and returns its C++ name.
-- `debug_helper_find_type_cppname` - Finds a type in the DebugInfoHelper and returns its C++ name.
+- `debug_helper_find_type_decl` - Finds a type in the DebugInfoHelper and returns the TypeDecl it was made from.
 - `debug_helper_iter_enums` - Iterates through all enumerations in the DebugInfoHelper, invoking the provided block for each one.
 - `debug_helper_iter_funcs` - Iterates through all functions in the DebugInfoHelper, invoking the provided block for each one.
 - `debug_helper_iter_structs` - Iterates through all structures in the DebugInfoHelper, invoking the provided block for each one.
@@ -4512,7 +4513,6 @@ The AST module provides access to the abstract syntax tree representation of das
 - `aot_visit_get_field` - Performs the visit step for field access during AOT code generation.
 - `getInitSemanticHashWithDep` - Returns the initialization semantic hash including dependencies for the entire program.
 - `macro_aot_infix` - Returns true if the macro requires an AOT infix operator for the specified handled type.
-- `set_aot_main_module_name_cpp` - Sets the C++ AOT emitter's namespace for the unnamed (promoted) main module's types; "" restores the anonymous-namespace default.
 - `write_aot_body` - Writes the AOT (ahead-of-time compilation) body section for the given structure annotation, outputting generated C++ code to the string builder writer.
 - `write_aot_macro_prefix` - Writes the AOT macro prefix code for the specified TypeInfoMacro.
 - `write_aot_macro_suffix` - Writes the AOT macro suffix code for the specified TypeInfoMacro.
@@ -5696,6 +5696,7 @@ The DASHV_BOOST module provides high-level daScript wrapper classes for the low-
 - `HvWebServer.SSE` - Registers an SSE (Server-Sent Events) handler for `uri`.
 - `HvWebServer.WEBSOCKET_UPGRADE` - Registers admission before HTTP 101; the request is borrowed for the callback.
 - `HvWebServer.STREAM` - Registers a streaming (incremental) handler for `uri` (any HTTP method, like `ANY`).
+- `HvWebServer.bound_https_port` - The HTTPS port given to `init_wss`, or -1 for a server initialized without one.
 
 ### HTTP request helpers
 

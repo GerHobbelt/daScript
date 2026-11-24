@@ -18,12 +18,24 @@ A final PR's body also names the arc's PRs and the commit the first one branched
 The repo-wide gates do not depend on the kind: `make-pr` and the one full preflight run on
 every PR.
 
+## A change no test can see runs nothing
+
+`modules/dasLLAMA/tests/REVIEW.md` defines what a change reaches: an edit that changes only
+whitespace or comments, or that moves code with its text unchanged, reaches no test. A PR
+whose change reaches no test file and no cell owes no model-free run, and its scope report
+is one NOT RUN entry naming the check that shows it (for a whitespace-only edit, `git diff -w`
+prints nothing). The rest of this file is for a change a test can see.
+
 ## Intermediate PR
 
 Runs:
 
 1. `./bin/daslang -jit modules/dasLLAMA/tests/run.das -- --suite model-free` - it needs no
-   models and runs the same on any box.
+   models and runs the same on any box. A test past 30 s ends the run where it stands (`WALL`);
+   its `RESUME` line names the `--skip N` that starts again there. On a box with a Vulkan or CUDA
+   device add `--suite gpu-kernels`, the device kernel files: no wall, and only the tests' own
+   work on a box that ran them before - the GPU driver keeps every kernel it compiled, so only a
+   fresh box pays the compiles.
 2. The runs the scope report names (next section), and no others.
 
 Not owed: the whole stocked suite, a fleet run, the large tier (`DASLLAMA_PARITY_FULL=1`)

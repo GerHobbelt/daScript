@@ -905,10 +905,11 @@ namespace das {
 
     void das_comp_log ( const char * text, Context * context, LineInfoArg * at ) {
         if ( !text ) return;
-        if ( !daScriptEnvironment::getBound() || !(daScriptEnvironment::getBound()->g_compilerLog )) {
+        auto log = compilingProgramLog();
+        if ( !log ) {
              context->throw_error_at(at, "compiler log is not set. its only available for the macros during compilation");
         }
-        (*(daScriptEnvironment::getBound()->g_compilerLog) << text);
+        (*log) << text;
     }
 
     Annotation * get_expression_annotation ( Expression * expr, Context * context, LineInfoArg * at ) {
@@ -1193,18 +1194,10 @@ namespace das {
         call_each(ordered(helper->emn2e), block, context, at);
     }
 
-    const char *debug_helper_find_type_cppname(DebugInfoHelper * helper, TypeInfo *info, Context * context, LineInfoArg * at) {
-        DAS_ASSERT(helper->t2cppTypeName.find(info) != helper->t2cppTypeName.end());
-        return context->allocateString(helper->t2cppTypeName.find(info)->second, at);
-    }
-
-    void builtin_ast_set_aot_main_module_name(const char * name) {
-        setAotMainModuleName(name ? name : "");
-    }
-
-    const char *debug_helper_find_struct_cppname(DebugInfoHelper * helper, StructInfo *info, Context * context, LineInfoArg * at) {
-        DAS_ASSERT(helper->s2cppTypeName.find(info) != helper->s2cppTypeName.end());
-        return context->allocateString(helper->s2cppTypeName.find(info)->second, at);
+    TypeDecl * debug_helper_find_type_decl ( DebugInfoHelper * helper, TypeInfo * info, Context * context, LineInfoArg * at ) {
+        auto it = helper->t2typeDecl.find(info);
+        if ( it == helper->t2typeDecl.end() ) context->throw_error_at(at, "type info was not made by this helper");
+        return it->second;
     }
 
     bool macro_aot_infix(TypeInfoMacro *macro, StringBuilderWriter *ss, ExpressionPtr expr) {
@@ -1707,6 +1700,18 @@ namespace das {
         ctx->delRef();
     }
 
+    void ast_clone_context ( Context & source,
+            const TBlock<void,bool,smart_ptr_raw<Context>,string> & block, Context * context, LineInfoArg * lineinfo ) {
+        auto ctx = get_clone_context(&source, source.category.value);
+        ctx->addRef();
+        if ( ctx->failed ) {
+            das_invoke<void>::invoke<bool,smart_ptr_raw<Context>,const string &>(context,lineinfo,block,false,nullptr,"the clone's init script failed");
+        } else {
+            das_invoke<void>::invoke<bool,smart_ptr_raw<Context>,const string &>(context,lineinfo,block,true,ctx,"");
+        }
+        ctx->delRef();
+    }
+
 #if !DAS_NO_FILEIO
 
     bool ast_set_file_source ( smart_ptr_raw<FileAccess> access, char * fname, char * str, Context * context, LineInfoArg * at ) {
@@ -1787,6 +1792,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_simulate)>(*this, lib, "simulate",
             SideEffects::modifyExternal, "ast_simulate")
                 ->args({"program","block","context","line"});
+        addExtern<DAS_BIND_FUN(ast_clone_context)>(*this, lib, "clone_context",
+            SideEffects::modifyExternal, "ast_clone_context")
+                ->args({"source","block","context","line"});
         addExtern<DAS_BIND_FUN(ast_create_serializer)>(*this, lib, "create_ast_serializer",
             SideEffects::modifyExternal, "ast_create_serializer");
         addExtern<DAS_BIND_FUN(ast_create_deserializer)>(*this, lib, "create_ast_deserializer",
@@ -2306,15 +2314,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(debug_helper_iter_enums)>(*this, lib,  "debug_helper_iter_enums",
                                                            SideEffects::modifyExternal, "debug_helper_iter_enums")
             ->args({"helper","blk", "context", "at"});
-        addExtern<DAS_BIND_FUN(debug_helper_find_type_cppname)>(*this, lib,  "debug_helper_find_type_cppname",
-                                                           SideEffects::modifyExternal, "debug_helper_find_type_cppname")
-            ->args({"helper","type_info", "context", "at"})->setTempStringResult();
-        addExtern<DAS_BIND_FUN(debug_helper_find_struct_cppname)>(*this, lib,  "debug_helper_find_struct_cppname",
-                                                           SideEffects::modifyExternal, "debug_helper_find_struct_cppname")
-            ->args({"helper","struct_info", "context", "at"})->setTempStringResult();
-        addExtern<DAS_BIND_FUN(builtin_ast_set_aot_main_module_name)>(*this, lib,  "set_aot_main_module_name_cpp",
-                                                           SideEffects::modifyExternal, "builtin_ast_set_aot_main_module_name")
-            ->args({"name"});
+        addExtern<DAS_BIND_FUN(debug_helper_find_type_decl)>(*this, lib,  "debug_helper_find_type_decl",
+                                                           SideEffects::modifyExternal, "debug_helper_find_type_decl")
+            ->args({"helper","type_info", "context", "at"});
         addExtern<DAS_BIND_FUN(macro_aot_infix)>(*this, lib,  "macro_aot_infix",
                                                            SideEffects::modifyArgument, "macro_aot_infix")
             ->args({"macro","ss", "expr"});
