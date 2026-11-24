@@ -193,6 +193,53 @@ class WorkflowShapes(unittest.TestCase):
         self.assertIn("inputs.lane == 'build_nightly' && matrix.phase == 'slow'", text)
         self.assertIn("inputs.lane == 'build_nightly' && matrix.phase == 'backend'", text)
 
+    def test_the_fast_math_cell_runs_the_per_pr_lane_narrowed_and_no_nightly_step(self):
+        cells = [c for c in ci_matrix.build_cells(True) if c["fast_math"] == "ON"]
+        self.assertEqual([(c["phase"], c.get("nightly_only")) for c in cells], [("all", "ON")])
+        step = self.read("build_matrix.yml").split('- name: "Nightly Tests"', 1)[1].split("- name:", 1)[0]
+        self.assertIn("      if: matrix.cmake_preset == 'Release' && matrix.sanitizers == 'none'"
+                      " && matrix.fast_math != 'ON' && inputs.lane == 'build_nightly'\n", step)
+        tests_cmake = self.tests_cmake()
+        self.assertIn("        elseif(DAS_FAST_MATH)\n"
+                      "            set(_DAS_JIT_TEST_DIRS ${_DAS_FAST_MATH_JIT_DIRS})\n", tests_cmake)
+        self.assertIn("    if(DAS_FAST_MATH)\n"
+                      "        set(_aot_subset_test_dirs ${_DAS_FAST_MATH_AOT_DIRS})\n", tests_cmake)
+        self.assertIn("set(_DAS_FAST_MATH_AOT_DIRS ${PROJECT_SOURCE_DIR}/tests/language"
+                      " ${PROJECT_SOURCE_DIR}/tests/math)\n", tests_cmake)
+
+        with open(os.path.join(os.path.dirname(HERE), "tests", "aot", "CMakeLists.txt"), encoding="utf-8") as f:
+            aot_cmake = f.read()
+        self.assertIn("if(DAS_FAST_MATH)\n    list(APPEND AOT_SUBSET_DASLIB_MODULE_FILES"
+                      " daslib/math_boost.das daslib/color_mapping.das)\n", aot_cmake)
+        self.assertIn("if(DAS_FAST_MATH)\n    target_sources(test_aot_subset PRIVATE"
+                      " ${MATH_AOT_GENERATED_SRC} ${MATH_MODULES_AOT_GENERATED_SRC})\n"
+                      "    add_dependencies(test_aot_subset test_aot_math test_aot_math_modules)\n", aot_cmake)
+
+    def tests_cmake(self):
+        with open(os.path.join(os.path.dirname(HERE), "tests", "CMakeLists.txt"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_fast_math_jit_sweep_takes_every_folder_with_a_fast_math_arm(self):
+        """A JIT run on a fast-math host turns the JIT's own fast-math on, and a test says what it
+        expects there through HOST_FAST_MATH. A folder with such a test that the fast-math sweep
+        leaves out is an arm no JIT run reaches."""
+        listed = re.search(r"set\(_DAS_FAST_MATH_JIT_DIRS\)\nforeach\(_dir ([a-z_ ]+)\)\n"
+                           r"    list\(APPEND _DAS_FAST_MATH_JIT_DIRS \$\{PROJECT_SOURCE_DIR\}/tests/\$\{_dir\}\)\n",
+                           self.tests_cmake())
+        self.assertIsNotNone(listed)
+        tests = os.path.join(os.path.dirname(HERE), "tests")
+        with_arm = set()
+        for folder, _, files in os.walk(tests):
+            if "_generated" in folder:
+                continue
+            for name in files:
+                if not name.endswith(".das"):
+                    continue
+                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                    if "HOST_FAST_MATH" in f.read():
+                        with_arm.add(os.path.relpath(folder, tests).replace(os.sep, "/").split("/")[0])
+        self.assertEqual(sorted(listed.group(1).split()), sorted(with_arm))
+
     def test_slots_are_saved_under_a_run_key_and_restored_by_prefix(self):
         # a delete-then-save refresh left the key empty for the length of a build, and a run
         # cancelled between the two left it empty for good; a run-unique key with a prefix restore
@@ -254,6 +301,64 @@ class WorkflowShapes(unittest.TestCase):
         body = text.split("set(DAS_EXTENDED_NIGHTLY", 1)[1].split("das_lane_group", 1)[0]
         named = set(re.findall(r"\b(?:check|run|dry)_[a-z_0-9]+", body))
         self.assertEqual(named, self.NIGHTLY_ONLY)
+
+    def test_the_windows_cell_leaves_out_only_checks_a_linux_cell_runs(self):
+        """A check a windows configure drops must stay in a list the linux cells build, or no cell runs it."""
+        text = self.cmake_lists()
+
+        def names(list_name):
+            body = text.split("set(" + list_name, 1)[1].split(")", 1)[0]
+            return set(re.findall(r"\b(?:check|run|dry)_[a-z_0-9]+", body))
+
+        dropped = names("DAS_EXTENDED_HOST_INDEPENDENT")
+        self.assertTrue(dropped)
+        self.assertEqual(dropped - names("DAS_EXTENDED_CORE") - names("DAS_EXTENDED_MODULES"), set())
+        removal = "list(REMOVE_ITEM _extended_all ${DAS_EXTENDED_HOST_INDEPENDENT})"
+        self.assertIn(removal, text)
+        # the nearest `if` or `endif` above the removal is the windows guard, so only windows drops them
+        guards = re.findall(r"^\s*(if|endif)\(([^)]*)\)", text[:text.index(removal)], flags=re.M)
+        self.assertEqual(guards[-1], ("if", "WIN32"))
+
+    def cmake_lists(self):
+        with open(os.path.join(HERE, "CMakeLists.txt"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_ci_python_test_is_a_target_of_an_extended_list(self):
+        """das_lane_group skips a name that is no target and only prints a status line, so a test file
+        with no das_lane_python, or a target in no list, stops running with nothing red."""
+        text = self.cmake_lists()
+        for name in sorted(os.listdir(HERE)):
+            if not (name.startswith("test_") and name.endswith(".py")):
+                continue
+            lane = re.search(r'das_lane_python\((\w+)[^)]*"ci/' + re.escape(name) + r'[ "]', text)
+            self.assertIsNotNone(lane, f"ci/{name} is no das_lane_python target")
+            lists = "\n".join(line for line in text.splitlines()
+                              if "das_lane_python(" not in line and not line.lstrip().startswith("#"))
+            self.assertRegex(lists, r"\b" + lane.group(1) + r"\b", f"{lane.group(1)} is in no check list")
+
+    # every job that drives a lane through ninja, with the build directory its configure names
+    TIMED_JOBS = {
+        "build_matrix.yml": ["build"],
+        "extended_checks.yml": ["build"],
+        "nightly.yml": ["build", "build", "build-mingw", "build-clangcl"],
+    }
+
+    def test_each_ninja_lane_prints_its_time_by_target_before_the_slot_is_saved(self):
+        step = '- name: "Build time by target"'
+        save = '- name: "Save sccache objects"'
+        for workflow, build_dirs in self.TIMED_JOBS.items():
+            text = self.read(workflow)
+            found = [m.start() for m in re.finditer(re.escape(step), text)]
+            self.assertEqual(len(found), len(build_dirs), workflow)
+            for at, build_dir in zip(found, build_dirs):
+                body = text[at:text.index(save, at)]
+                self.assertEqual(body.count("- name:"), 1, f"{workflow}: the step is the last before the save")
+                self.assertIn("if: ${{ !cancelled() }}", body)
+                self.assertIn(f"run: python3 ci/ninja_log_report.py {build_dir}/.ninja_log", body)
+                job = text[text.rfind(save, 0, at) + 1:at]
+                self.assertRegex(job, r"-B\s*(\./)?" + re.escape(build_dir) + r"(?![-\w])",
+                                 f"{workflow}: the job configures {build_dir}")
+                self.assertIn("cmake --build", job)
 
 
 class CommandLine(unittest.TestCase):

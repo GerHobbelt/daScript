@@ -61,11 +61,11 @@ working-tree copy.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `build.yml` (per-PR) | every PR commit (`pull_request`) + pushes to `master` | `build` matrix (`build_matrix.yml`, lane `build`: Debug + Release on linux, linux_arm, darwin15, darwin26; windows 32 Release, windows 64 Release), `bundle_smoke`, `build_linux_gcc` |
-| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, and calls to `extended_checks.yml` (lane `extended_nightly`), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. Breaks surface within ~24 h, not at PR time |
+| `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, and calls to `extended_checks.yml` (lane `extended_nightly`), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
 | `extended_checks.yml` (per-PR) | every PR | two linux x86_64 jobs, `core` and `modules` (`ci/ci_matrix.py extended`), ALL release modules ON, plus `commit_messages` (ubuntu, no build) - section below |
-| `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job each on linux and windows running every step (role `all`), including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify |
+| `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job each on linux and windows (role `all`), the windows job leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify |
 | `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross` |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
 | `doc.yml` | only if `doc/**`, `daslib/**`, `src/builtin/**`, `modules/dasImgui/**`, `modules/dasVulkan/**`, or `modules/dasLLAMA/dasllama/**` changed; `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | the doc gates |
@@ -83,24 +83,45 @@ working-tree copy.
 
 ## build_matrix.yml - the build matrix
 
-Per-lane steps: build -> JIT sweep (mints its own dll cache) -> interpreter sweep
--> `ctest -L small`. Per-PR lanes also build `test_aot_subset` (tests/language,
-part of ALL) as a compile+link gate, and run no AOT tests.
+Per-lane steps: build -> JIT sweep (loads the DLLs the restored slot carries and compiles the
+rest) -> interpreter sweep -> `ctest -L small` -> JIT cache sweep. A cell that runs `run_build` builds
+`test_aot_subset` and sweeps `tests/language` with it (`run_tests_aot_subset`); the full AOT suite
+is the nightly's.
 
-**The build matrix runs `run_build` (`run_tests_sweeps`, `test-small`), retried as
-`run_build_isolated` (`run_tests_sweeps_isolated`, `test-small`) when it fails, and, on the nightly
-lane, `run_build_nightly` (`run_tests_slow`, `run_backend_sweeps`, `test_aot_subset`).** The retry
+**On the build lane a cell runs `run_build` (`run_tests_sweeps`, `test-small`,
+`run_tests_aot_subset`, and on darwin Release `run_tests_llvm_vector_math`), retried as
+`run_build_isolated` (the same with `run_tests_sweeps_isolated`) when it fails. On the nightly
+lane the per-PR Release cells run `run_build_nightly` (`run_tests_slow`, `run_backend_sweeps`,
+`test_aot_subset`) instead, the fast-math cell runs `run_build`, and a sanitizer cell's `tests`
+job runs `run_build_sanitizers` (`run_tests_interpreter`, `test-small`).** The retry
 is the workflow's `||`, not a cmake target. The sanitizer cells
 configure with raised watchdogs (`SLOW_SWEEP_BUDGETS` in `ci/ci_matrix.py`: 3600 s for a sweep
 and the full AOT suite, 7200 s isolated) - their sweeps run at half speed on their own and the
 default budgets fired on runner variance alone. The windows 64 Debug cell runs the `Compile`
-step alone (`phase` compile in `ci/ci_matrix.py`): the default build, no sweep. Every cell's
+step alone (`phase` compile in `ci/ci_matrix.py`): the default build, no sweep. The fast-math
+cell (linux Release, gcc, `-DDAS_FAST_MATH=ON`, nightly lane) runs `run_build` and no
+`Nightly Tests` step: its interpreter sweep takes all of `tests/`, its JIT sweep the folders
+whose tests have a `HOST_FAST_MATH` arm (`_DAS_FAST_MATH_JIT_DIRS` in `tests/CMakeLists.txt`),
+and its AOT subset `tests/language` and `tests/math`. No cell runs the full AOT suite, the backend sweeps or the big C++
+tests on a fast-math build. Every cell's
 sccache slot is bounded by `SCCACHE_CACHE_SIZE` (5000M on windows, 2000M elsewhere) - an
 unbounded slot grows to sccache's 10G default and evicts the slots the nightly cells save once
 a day. Which sweeps
 `run_tests_sweeps` runs is decided in cmake, not in the workflow: no JIT where dasLLVM is off (the
 sweep targets live under `if(NOT DAS_LLVM_DISABLED)`) or on Debug; no interpreter sweep under a
 sanitizer.
+
+**A cell that runs the `Test` step deletes the JIT artifacts it did not use, after a green run.**
+The job sets `DAS_JIT_MANIFEST`, every JIT run of the job records the cached DLLs it loads or
+writes there, and the `Sweep the JIT cache` step runs `jit_cache_sweep` (`jit.exe --sweep`),
+which deletes every file under `.cache/daslang/_anon_*` that no recorded DLL needs
+(`modules/dasLLVM/ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep`). The step needs the manifest
+directory to exist: a cell whose tests ran no JIT - dasLLVM off, Debug, or a sanitizer cell -
+recorded nothing and skips it. On `master` the slot is saved after the step; a red run skips the step and saves
+its slot as it is. A nightly Release cell the per-PR lane also runs skips `Test`, so it never runs
+the step, and it saves into the slot of the per-PR cell with the same key: it runs no
+`run_tests_jit`, so its manifest would name few of the DLLs that cell's next run loads, and the
+step would delete the rest.
 
 **The configure is one command for every cell.** The flags a cell varies by value -
 `CMAKE_BUILD_TYPE`, `DAS_LLVM_DISABLED`, `DAS_USE_SANITIZER`, `DAS_FAST_MATH` - are on that
@@ -113,15 +134,17 @@ configure.
 |---|---|---|
 | Interpreter sweep | `cmake --build build --config Release --target run_tests_sweeps` - the whole per-PR sweep, JIT then interpreter, each retried isolated; alone: `cmake --build build --config Release --target run_tests_interpreter` | fails if a completed test file exceeded 30 s |
 | JIT sweep | `cmake --build build --config Release --target run_tests_jit` (`run_tests_sweeps` runs it first, then the interpreter sweep) | Windows-local `clang-cl` link failures are env noise; the catchable class is LLVM verifier errors, end-to-end JIT needs WSL/mac. 2-test smoke: `skills/internal/make_pr.md` sec.2.5 |
+| Sweep the JIT cache | with `DAS_JIT_MANIFEST` set to an empty directory for the `run_tests_jit` (or `run_tests_sweeps`) run and for this command: `cmake --build build --config Release --target jit_cache_sweep`; to count without deleting, `DAS_LOG_LEVEL=info bin/Release/jit.exe --sweep --sweep-dry-run` from the repo root (`bin/jit.exe` on a single-config generator) | deletes what the recorded run did not use, so on a dev box it removes every other program's cached DLLs too - run the dry form first. With the variable unset, or a manifest that names no DLL, it deletes nothing and fails |
+| Build time by target | on a Ninja build: `python3 ci/ninja_log_report.py build/.ninja_log` | one table per ninja invocation: edge-minutes by target, compiles and links folded into one row each. Prints a note and passes where there is no log |
 | Small C++ tests | `cmake --build build --config Release --target test-small` | drop `--build-config` on single-config generators. **Run after touching `tests-cpp/`** - MSVC tolerates C++ clang/gcc reject; `skills/internal/writing_cpp_tests.md` |
 | Compile (windows 64 Debug, nightly) | `cmake --build build --config Debug` | the default build as MSVC Debug; no test runs in this cell |
 | AOT sweep (full) | `cmake --build build --config Release --target run_tests_slow` - the full `test_aot` build, the AOT sweep over tests/, then the big C++ tests | nightly + manual dispatch only, so this is the **only** pre-push gate for AOT regressions outside tests/language - don't skip it; the sweep closes with its 30 slowest files (`--timing-outliers 30`). Under a sanitizer it leaves out `tests/lsp`, `tests/lint`, `tests/module_cache`, `tests/dastest` and `tests/mcp` - compiler and tool tests the cell's interpreter sweep already runs |
-| AOT subset gate | `cmake --build build --config Release --target test_aot_subset` (add `--target run_tests_aot_subset` to sweep tests/language too) | what per-PR lanes build |
+| AOT subset gate | `cmake --build build --config Release --target test_aot_subset` (add `--target run_tests_aot_subset` to sweep tests/language too) | what `run_build` builds and sweeps on every lane |
 | LLVM-AOT sweep | `cmake --build build --config Release --target run_backend_sweeps` runs all three; alone: `cmake --build build --config Release --target run_tests_llvm_aot` | nightly + dispatch. Emits a native `.o` per test through the LLVM backend instead of the C++ proxy, then sweeps tests/ against them - tests/language only under tsan, where the whole corpus outruns the suite watchdog |
 | Standalone sweep - C++ (`-ctx`) | `cmake --build build --config Release --target run_backend_sweeps`; alone: `cmake --build build --config Release --target run_standalone_sweep_aot` | nightly + dispatch. Emits, compiles, links and launches a standalone context per file of test_aot's corpus. `-DDAS_STANDALONE_SWEEP_FILTER=<regex>` narrows it |
 | Standalone sweep - LLVM (`-lib`) | `cmake --build build --config Release --target run_backend_sweeps`; alone: `cmake --build build --config Release --target standalone_sweep_jit` | nightly + dispatch. Same corpus through `daslang -lib`: emits each as a native library, loads it back through its generated bindings and drives it. Needs LLVM |
 | Debug lanes | `cmake --build build --config Debug --target daslang`, then the sweep against `bin/Debug/daslang.exe` - Debug coexists in-checkout with Release (`bin/Debug/`, `_debug.shared_module`) | Debug bypasses the fused interpreter permutations: a fused-path-only fix passes Release everywhere and trips Debug, and fused-path bugs need Release. Touched `src/simulate/simulate_fusion_*`? run both |
-| Fast-math lane (linux Release, `-ffast-math`) - nightly | Linux/WSL: `CC=gcc CXX=g++ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDAS_FAST_MATH=ON`, then `--target run_tests_interpreter` and `ctest -L small` | the tree gets the host's relaxed-float flag, the way an embedder passing `-ffast-math` builds it (dagor does). gcc, not clang: clang's `-Wnan-infinity-disabled` fires on every inf literal the tree and its vendored third-party spell, and neither is ours to patch. Vector-vs-scalar bit equality legitimately diverges here - gate such an arm on the `HOST_FAST_MATH` constant and skip. Nightly + dispatch only |
+| Fast-math lane (linux Release, gcc `-ffast-math`) - nightly | Linux/WSL: `CC=gcc CXX=g++ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDAS_FAST_MATH=ON -DDAS_LLVM_DISABLED=OFF`, then `cmake --build build --target run_build` | the tree gets the host's relaxed-float flag, the way an embedder passing `-ffast-math` builds it (dagor does), and on such a host the JIT turns its own fast-math on. gcc, not clang: clang's `-Wnan-infinity-disabled` fires on every inf literal the tree and its vendored third-party spell, and neither is ours to patch. Vector-vs-scalar bit equality legitimately diverges here - gate such an arm on the `HOST_FAST_MATH` constant and skip. A fast-math build narrows the JIT sweep and the LLVM-AOT sweep to the folders whose tests have such an arm (`ci/test_ci_matrix.py` fails when an arm appears in a folder the list lacks), and its `test_aot_subset` carries and sweeps `tests/language` and `tests/math`. On MSVC the flag is `/fp:fast`. Nightly + dispatch only |
 | Sanitizer lanes (linux Release asan/tsan/ubsan) - nightly | WSL: `CC=clang CXX=clang++ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDAS_USE_SANITIZER=<asan\|tsan\|ubsan>`, then the JIT sweep on `tests/language`. A sanitizer build narrows every backend sweep to `tests/language`: `test_llvm_aot` carries only it and the dastest harness, and both standalone sweeps take only it. Under asan the jitted code is instrumented with `address` by default (`--jit-sanitize=none` turns it off; add `--jit-sanitize=address,undefined` for the ubsan checks too), and run the interpreter sweep too - the das heap poisons what it has not handed out (`src/misc/ARCHITECTURE.md` sec.10), and CI runs neither | not mirrorable on Windows/mac. CI applies LSan suppressions (`format_error`, `uriParseSingleUriA`, `uriMakeOwner`). Nightly + dispatch only (40-55 minute jobs); force one early with `gh workflow run nightly.yml` |
 | linux_arm / darwin lanes | mac: same commands as linux; from Windows not mirrorable | ARM reds (LLVM SelectionDAG, alignment) are CI-only signals |
 
@@ -152,6 +175,17 @@ the strict-warning compile of the default targets.
 | Configure: tools disabled | `cmake -B build-tools-off -DDAS_TOOLS_DISABLED=ON -DDAS_AOT_EXAMPLES_DISABLED=ON`, plus the module flags of the tree's own build | any platform and generator, in a build directory of its own. Keep the module flags: a configure removes the `.shared_module` of every in-tree module it leaves off |
 | Build: Daslang (gcc -Werror) | Linux/WSL: `CC=gcc CXX=g++ cmake -B build-gcc -G Ninja -DCMAKE_BUILD_TYPE=Release -DDAS_GLFW_DISABLED=ON -DDAS_HV_DISABLED=OFF -DDAS_SQLITE_DISABLED=OFF -DDAS_LLVM_DISABLED=ON`, then `cmake --build build-gcc --parallel` | the warnings only gcc emits; no MSVC mirror |
 
+## nightly.yml - build_windows_relwithdebinfo_nightly and build_windows_release_llvm_nightly
+
+Both configure Ninja in `build/`. `build_windows_relwithdebinfo_nightly` builds RelWithDebInfo
+and its `Test` step runs `run_build_sanitizers`; `build_windows_release_llvm_nightly` builds
+Release and its `Test` step runs `run_build`, retried as `run_build_isolated` when it fails.
+
+| CI step | Local mirror | Notes |
+|---|---|---|
+| Test | `cmake --build build --config <type> --target <lane>` | the job's build type and lane target, named above |
+| Build time by target | `python3 ci/ninja_log_report.py build/.ninja_log` | red or green; what it prints is in the build matrix table |
+
 ## nightly.yml - build_windows_mingw
 
 msys2 CLANG64 build with dasClangBind + dasLLVM ON, full interp/JIT/AOT sweeps,
@@ -160,6 +194,10 @@ freshness check (`git diff --exit-code -- modules/dasClangBind/src/`) and
 `test_const_preproc.das`. No msys2 mirror - use the clang-cl frontend pass
 below. After regenerating dasClangBind bindings run the self-binder per
 `skills/internal/clang_bind_build.md`.
+
+| CI step | Local mirror | Notes |
+|---|---|---|
+| Build time by target | `python3 ci/ninja_log_report.py build-mingw/.ninja_log` | red or green; what it prints is in the build matrix table |
 
 ## nightly.yml - build_windows_clangcl
 
@@ -184,6 +222,10 @@ CI passes the compiler by path, `%VCINSTALLDIR%\Tools\Llvm\x64\bin\clang-cl.exe`
 image also has a standalone LLVM on `PATH`, and the STL of a Visual Studio update refuses a
 clang older than the one that update ships (`STL1000`). Do the same on a box with two clangs.
 
+| CI step | Local mirror | Notes |
+|---|---|---|
+| Build time by target | `python3 ci/ninja_log_report.py build-clangcl/.ninja_log` | red or green; what it prints is in the build matrix table |
+
 Single file, from a VS dev prompt with clang-cl on PATH
 (mac/WSL: `clang -fsyntax-only -std=c++17 ...`):
 
@@ -204,9 +246,12 @@ python gates, review-md discovery, dastest's own suite, the REVIEW.das gates, ci
 and `modules` the module and service suites - ser/deser, MCP tools, boulder-dash,
 dasllama-server, env-knob registries, facade lint,
 dasweb-playground, dasllama-ladder, dasweb-buildd, dasweb-verify, the sequence smoke, the
-dasGlfw touch layer, the daslang_static sweep. The role names a group target, so the nightly job
-(role `all`, one each on linux and windows) runs every check plus the
-nightly-only ones: tutorial dry-runs and the run form of examples (preflight's `compile-sweep`
+dasGlfw touch layer, the daslang_static sweep. The role names a group target, so on the nightly
+(role `all`) the linux job runs every check plus the nightly-only ones, and the windows job
+runs the ones the lists hold on Windows, less `DAS_EXTENDED_HOST_INDEPENDENT`
+(`ci/CMakeLists.txt`): the checks whose answer does not depend on the platform, which the
+linux job gives. The nightly-only ones are
+tutorial dry-runs and the run form of examples (preflight's `compile-sweep`
 is their per-PR mirror), the AST verify tree sweep and doc-verify (policy), coverage (a report,
 not a gate), and the nano cross-compile - its arm-none-eabi toolchain is an apt
 package no developer box carries, so it has no local mirror. The dasLLVM vector-math rail is
@@ -229,7 +274,10 @@ cmake -B build -DDAS_HV_DISABLED=OFF -DDAS_LLVM_DISABLED=OFF -DDAS_AUDIO_DISABLE
 `run_extended_core` and `run_extended_modules` per PR and `run_extended_all` on the nightly.
 `ci/CMakeLists.txt` holds the three membership lists and defines every check as its own target,
 so the local mirror is either the group or a single check by name. A platform that does not
-define a member drops it, and the configure prints which. A new check lands as a target there
+define a member drops it, and the configure prints which. A Windows configure also drops
+`DAS_EXTENDED_HOST_INDEPENDENT` from `run_extended_all` and prints that list: mirror those on
+Windows with `run_extended_core`, `run_extended_modules`, or one check by name. A new check
+lands as a target there
 and joins a list; `ci/test_ci_matrix.py` pins all three sets, so one that joins none is a red
 test rather than a check that silently stopped running.
 
@@ -260,7 +308,10 @@ test rather than a check that silently stopped running.
 | Example games wired to the site | `cmake --build build --config Release --target check_example_games` | `examples/games/REVIEW.das`; the card id every place it is written down |
 | Shipped-skills gate | `cmake --build build --config Release --target check_shipped_skills` | |
 | pip wheel repack | `cmake --build build --config Release --target check_wheel_repack` | |
-| rpm spec render | `cmake --build build --config Release --target check_rpm_spec` | the spec `rpm_build.sh` emits under `--spec-only` - no rpmbuild, so it runs on every cell |
+| ninja log report | `cmake --build build --config Release --target check_ninja_log_report` | the tables `ci/ninja_log_report.py` prints for a staged log |
+| Build time by target | on a Ninja build: `python3 ci/ninja_log_report.py build/.ninja_log` | runs after the checks, red or green; the same step as the build matrix's |
+| rpm spec render | `cmake --build build --config Release --target check_rpm_spec` | the spec `rpm_build.sh` emits under `--spec-only` - no rpmbuild, so it runs on every posix cell |
+| Runner info cache sizes | `cmake --build build --config Release --target check_runner_info` | posix only; the `runner: cache` lines `ci/runner_info.sh` prints for a staged tree |
 | tree-sitter source selection | `cmake --build build --config Release --target check_tree_sitter_parse_sources` | posix only; the files `ci/tree_sitter_parse_sources.sh` hands to the parser, against a stub `tree-sitter` - the real parse is `tree_sitter_daslang_sources.yml` |
 | Benchmark results updater | `cmake --build build --config Release --target run_tests_bench_updater` | |
 | pr-babysit verdict core | `cmake --build build --config Release --target run_tests_pr_babysit` | |

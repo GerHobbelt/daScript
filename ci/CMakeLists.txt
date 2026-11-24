@@ -18,6 +18,8 @@ das_lane_python(check_wheel_repack "Testing the pip wheel repack" "ci/test_wheel
 das_lane_python(check_rpm_spec "Testing the rpm spec render" "ci/test_rpm_build.py")
 das_lane_python(check_deb_control "Testing the deb control render" "ci/test_deb_build.py")
 das_lane_python(check_manifest_render "Testing the Homebrew and scoop manifest render" "ci/test_render_manifests.py")
+das_lane_python(check_runner_info "Testing the runner info cache-size lines" "ci/test_runner_info.py")
+das_lane_python(check_ninja_log_report "Testing the ninja log report" "ci/test_ninja_log_report.py")
 das_lane_python(check_tree_sitter_parse_sources "Testing the tree-sitter source parse selection"
     "ci/test_tree_sitter_parse_sources.py")
 
@@ -75,6 +77,7 @@ endfunction()
 
 set(DAS_EXTENDED_CORE
     check_workflow_matrix check_shipped_skills check_md_ascii check_wheel_repack check_manifest_render
+    check_ninja_log_report
     check_example_games check_dasllama_site run_tests_bench_updater
     run_tests_pr_babysit check_dasgen run_tests_review_md run_tests_dastest
     check_lint_tree check_lint_dasllama check_ast_verify_changed check_line_length check_gated_das check_review_gates
@@ -84,8 +87,9 @@ if(NOT WIN32)
     # check_model_mint: its test stands in a shell script for daslang, which Windows cannot exec;
     # check_rpm_spec, check_deb_control: Linux packages, and their fixtures' exec bits mean nothing on NTFS
     # check_tree_sitter_parse_sources: its test stands in a shell script for tree-sitter
+    # check_runner_info: its test runs a bash script, and python's `bash` on Windows is WSL's
     list(APPEND DAS_EXTENDED_CORE check_model_mint check_rpm_spec check_deb_control
-        check_tree_sitter_parse_sources)
+        check_tree_sitter_parse_sources check_runner_info)
 endif()
 
 set(DAS_EXTENDED_MODULES
@@ -117,8 +121,19 @@ endif()
 
 das_lane_group(run_extended_core "Running the extended checks (core)" ${DAS_EXTENDED_CORE})
 das_lane_group(run_extended_modules "Running the extended checks (modules)" ${DAS_EXTENDED_MODULES})
-das_lane_group(run_extended_all "Running every extended check"
-    ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY})
+# Checks whose answer does not depend on the host. A linux cell runs each of them, so a windows
+# configure leaves them out of run_extended_all.
+set(DAS_EXTENDED_HOST_INDEPENDENT
+    check_workflow_matrix check_shipped_skills check_md_ascii check_wheel_repack check_manifest_render
+    check_ninja_log_report check_example_games check_dasllama_site check_dasgen
+    check_lint_tree check_lint_dasllama check_ast_verify_changed check_line_length check_review_gates
+    check_format run_tests_dasllama_facade_lint)
+set(_extended_all ${DAS_EXTENDED_CORE} ${DAS_EXTENDED_MODULES} ${DAS_EXTENDED_NIGHTLY})
+if(WIN32)
+    list(REMOVE_ITEM _extended_all ${DAS_EXTENDED_HOST_INDEPENDENT})
+    message(STATUS "run_extended_all: a windows configure leaves out ${DAS_EXTENDED_HOST_INDEPENDENT}")
+endif()
+das_lane_group(run_extended_all "Running every extended check" ${_extended_all})
 
 # The dasLLVM vector-math rail pins vecmath's answers on Apple silicon; the extended checks have
 # no macOS cell, so the darwin build cells run it.

@@ -5,6 +5,7 @@ options no_unused_block_arguments = false
 require dastest/testing_boost public
 require dastest/file_census
 require dastest/folder_filter
+require dastest/fs
 require daslib/fio
 require daslib/rtti
 require daslib/strings_boost
@@ -372,4 +373,89 @@ def test_isolated_mode(tt : T?) {  // nolint:STYLE038 - one isolated sweep check
         t |> success(output |> contains("--- PASS"),
             "control run without --failures-only should print PASS lines, got:\n{output}")
     }
+}
+
+[test(description = "with_env_variables sets its pairs for the block only, giving a present variable its value back, removing an absent one again, and leaving a name listed twice as it began")]
+def test_with_env_variables(t : T?) {
+    t |> run("the pairs are set while the block runs") @(t : T?) {
+        unset_env_variable("DAS_T_WITH_ENV_IN")
+        var inside = ""
+        with_env_variables([(name = "DAS_T_WITH_ENV_IN", value = "in the block")]) {
+            inside = get_env_variable("DAS_T_WITH_ENV_IN")
+        }
+        t |> equal(inside, "in the block")
+    }
+    t |> run("a variable present before gets its value back") @(t : T?) {
+        set_env_variable("DAS_T_WITH_ENV_PRESENT", "before")
+        with_env_variables([(name = "DAS_T_WITH_ENV_PRESENT", value = "during")]) {
+            t |> equal(get_env_variable("DAS_T_WITH_ENV_PRESENT"), "during")
+        }
+        t |> equal(get_env_variable("DAS_T_WITH_ENV_PRESENT"), "before")
+        unset_env_variable("DAS_T_WITH_ENV_PRESENT")
+    }
+    t |> run("a variable absent before is absent again") @(t : T?) {
+        unset_env_variable("DAS_T_WITH_ENV_ABSENT")
+        with_env_variables([(name = "DAS_T_WITH_ENV_ABSENT", value = "during")]) {
+            t |> success(has_env_variable("DAS_T_WITH_ENV_ABSENT"), "set inside the block")
+        }
+        t |> success(!has_env_variable("DAS_T_WITH_ENV_ABSENT"), "removed, not left empty")
+    }
+    t |> run("a name listed twice ends as it began") @(t : T?) {
+        set_env_variable("DAS_T_WITH_ENV_TWICE", "original")
+        with_env_variables([(name = "DAS_T_WITH_ENV_TWICE", value = "first"),
+                            (name = "DAS_T_WITH_ENV_TWICE", value = "second")]) {
+            t |> equal(get_env_variable("DAS_T_WITH_ENV_TWICE"), "second")
+        }
+        t |> equal(get_env_variable("DAS_T_WITH_ENV_TWICE"), "original")
+        unset_env_variable("DAS_T_WITH_ENV_TWICE")
+    }
+}
+
+[test(description = "a folder scan lists each folder's entries sorted by name, so a sweep visits its files in one order on every filesystem")]
+def test_scan_dir_is_sorted(t : T?) {
+    var terr : string
+    let root = create_temp_directory("scan_order", terr)
+    if (empty(root)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    mkdir(path_join(root, "0"))
+    mkdir(path_join(root, "m"))
+    for (name in ["b.das", "Z.das", "m/d.das", "a.das", "0/y.das", "m/c.das"]) {
+        t |> success(fwrite(path_join(root, name), "options gen2\n"), "wrote {name}")
+    }
+    var cache : table<string; void?>
+    var found : array<string>
+    t |> success(fs::scan_dir(root, cache, found), "the folder scans")
+    t |> equal(join([for (f in found); base_name(f)], " "), "y.das Z.das a.das b.das c.das d.das")
+    rmdir_rec(root)
+}
+
+[test(description = "--force-tune forces the run's tune manifest on the tests it compiles, and refuses a run whose DAS_TUNE_MANIFEST names no file with exit code 2", timeout = 1200)]
+def test_force_tune(t : T?) {
+    let exe = get_command_line_arguments()[0]
+    let root = get_das_root()
+    let manifest = path_join(test_temp_dir(), "force_tune_{get_time_usec(0l)}.tune.json")
+    t |> success(fwrite(manifest, "\{}"), "a manifest is written")
+    var argv <- [exe, "-dasroot", root,
+        "-module-cache", path_join(test_temp_dir(), "force_tune.dascache"),
+        "{root}/dastest/dastest.das", "--", "--failures-only",
+        "--test", "{root}/dastest/tests/_fixture_force_tune.das"]
+    var output : string
+    let plain <- ["DAS_TUNE_MANIFEST={manifest}", "DAS_TUNE_FORCE="]
+    let unforced = run_and_capture(argv, "", plain, output, 300.0)
+    t |> success(unforced != 0,
+        "control: without the flag the forced file is not the manifest: {output}")
+    argv |> push("--force-tune")
+    let forced = run_and_capture(argv, "", plain, output, 300.0)
+    t |> equal(forced, 0, "with the flag the forced file is the manifest: {output}")
+    let absent <- ["DAS_TUNE_MANIFEST={manifest}.absent", "DAS_TUNE_FORCE="]
+    let refused = run_and_capture(argv, "", absent, output, 300.0)
+    t |> equal(refused, 2, "a manifest that is not there refuses the run: {output}")
+    t |> success(find(output, "--force-tune: DAS_TUNE_MANIFEST names no file") >= 0,
+        "... and the line says why: {output}")
+    let folder <- ["DAS_TUNE_MANIFEST={test_temp_dir()}", "DAS_TUNE_FORCE="]
+    let not_a_file = run_and_capture(argv, "", folder, output, 300.0)
+    t |> equal(not_a_file, 2, "a manifest that is a folder refuses the run: {output}")
+    remove(manifest)
 }
