@@ -1046,6 +1046,7 @@ namespace das
             return this;
         }
         virtual void * getBuiltinAddress() const { return nullptr; }
+        const char * builtinLinkName = nullptr;     // the symbol of getBuiltinAddress, when the bind knows it
     public:
         void construct (const vector<TypeDeclPtr> & args );
         void constructExternal (const vector<TypeDeclPtr> & args );
@@ -1290,6 +1291,7 @@ namespace das
                 bool    allowPodInscope : 1;
                 bool    neverInline : 1;    // `options never_inline` (ast_inline.cpp)
                 bool    fromModuleCache : 1;
+                bool    aliasingAllowed : 1;
             };
             uint32_t        moduleFlags = 0;
         };

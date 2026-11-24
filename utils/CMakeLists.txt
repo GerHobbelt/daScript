@@ -32,7 +32,11 @@ list(FILTER _lint_files EXCLUDE REGEX "(^|/)(\\.[^/]*|node_modules|_[^/]*)(/|$)"
 list(FILTER _lint_files EXCLUDE REGEX "^modules/dasLLAMA/")
 list(LENGTH _lint_files _lint_count)
 math(EXPR _lint_size "(${_lint_count} + 127) / 128")
+set(_lint_daslib_files ${_lint_files})
+list(FILTER _lint_daslib_files INCLUDE REGEX "^daslib/")
+list(FILTER _lint_files EXCLUDE REGEX "^daslib/")
 DAS_CHUNKS(_lint_chunks ${_lint_size} ${_lint_files})
+DAS_CHUNKS(_lint_daslib_chunks ${_lint_size} ${_lint_daslib_files})
 # the depfile names what each lint compile read; the .lint_config files and rule documents lint reads while it runs are listed here
 file(GLOB _lint_run_inputs ${PROJECT_SOURCE_DIR}/*.md ${PROJECT_SOURCE_DIR}/.lint_config)
 list(TRANSFORM _lint_roots PREPEND "${PROJECT_SOURCE_DIR}/" OUTPUT_VARIABLE _lint_input_globs)
@@ -47,6 +51,12 @@ foreach(_n ${_lint_chunks})
         COMMAND $<TARGET_FILE:daslang> ./utils/lint/main.das -- ${_lint_chunks_${_n}} -q --silent
         DEPENDS daslang ${_lint_run_inputs} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     list(APPEND _lint_targets lint_tree_chunk_${_n})
+endforeach()
+foreach(_n ${_lint_daslib_chunks})
+    add_das_target(lint_daslib_chunk_${_n}
+        COMMAND $<TARGET_FILE:daslang> ./utils/lint/main.das -- ${_lint_daslib_chunks_${_n}} -q --silent --cop no_aliasing=true
+        DEPENDS daslang ${_lint_run_inputs} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    list(APPEND _lint_targets lint_daslib_chunk_${_n})
 endforeach()
 add_custom_target(check_lint_tree DEPENDS ${_lint_targets})
 file(GLOB_RECURSE _lint_dasllama_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/modules/dasLLAMA/*.das)
@@ -422,7 +432,19 @@ add_das_target(run_utils_tests
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     COMMENT "Running utils tests"
 )
-add_dependencies(run_utils_tests das_shipped_exes)
+# what the suites run against. preflight builds this target and runs the suites itself, beside
+# its other lanes, from the list below: a line is `test <path>` or `compile <path>`
+add_custom_target(run_utils_tests_products)
+add_dependencies(run_utils_tests_products daslang tree_sitter_daslang das_shipped_exes)
+add_dependencies(run_utils_tests run_utils_tests_products)
+set(_utils_tests_list "")
+foreach(_das ${DAS_UTILS_TO_TEST})
+    string(APPEND _utils_tests_list "test utils/${_das}\n")
+endforeach()
+foreach(_das ${DAS_UTILS_TO_COMPILE})
+    string(APPEND _utils_tests_list "compile utils/${_das}\n")
+endforeach()
+file(WRITE ${CMAKE_BINARY_DIR}/run_utils_tests.txt "${_utils_tests_list}")
 
 # -exe codegen check: the exes sit in bin/ for the runtime library, never under a shipped tool's name
 add_das_target(check_standalone_exes
@@ -440,7 +462,7 @@ add_custom_target(check_format_exe
 add_dependencies(check_format_exe check_standalone_exes)
 # the lint suites spawn bin/das-lint.exe when a fresh one is there (lint/tests/_lint_cli.das);
 # built first, so a lane never meets a half-written exe or a stale one
-add_dependencies(run_utils_tests check_standalone_exes)
+add_dependencies(run_utils_tests_products check_standalone_exes)
 # the lint_project_* ctests spawn the lint tool some thirty times a file: the exe starts at once,
 # the script form compiles the tool on every spawn and outruns dastest's suite watchdog
 if(TARGET test-small)

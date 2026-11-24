@@ -43,6 +43,7 @@ enum ReOp {
     NonWordBoundary
     Lookahead
     NegativeLookahead
+    Empty
 }
 
 //! Bit-set representing a set of characters for regex matching.
@@ -75,6 +76,9 @@ struct ReNode {
     @do_not_convert pass_mode : PassMode
     @do_not_convert reach_target : uint8 const?  //! quantifier: the stop a reaching pass must hit
     @do_not_convert pass_stops : array<uint8 const?>  //! quantifier: collected stops, best first
+    @do_not_convert run_stops : array<uint8 const?>  //! quantifier: where each pass of a run ended, a stack of runs
+    @do_not_convert captures : range  //! quantifier: the groups inside the sub, by index
+    @do_not_convert run_captures : array<range>  //! quantifier: those groups as each run found them
     @do_not_convert rest_first : bool  //! quantifier: the rest of the pattern before another pass
     @do_not_convert ends_pass : bool  //! a quantifier's `sub_end`: reaching it ends one pass
     @do_not_convert single_path : bool  //! quantifier: no choice in the sub, so one set of stops
@@ -502,18 +506,19 @@ def private re_group(expr : string; offset : int) : MaybeReNode {
             }
         }
     }
-    var ore = re_re(expr, group_offset);
-    if (ore is nothing) return nada();
-    if (at(expr, next(ore)) != ')') {
-        delete ore
+    var body = re_re(expr, group_offset)
+    if (at(expr, body.at.y) != ')') {
+        unsafe {
+            delete body
+        }
         return nada()
     }
     if (lookahead_op != ReOp.Group) {
-        var node = new ReNode(op = lookahead_op, subexpr = ore as value, at = range(offset, next(ore) + 1))
+        var node = new ReNode(op = lookahead_op, subexpr = body, at = range(offset, body.at.y + 1))
         node.index = -1
         return maybe(node)
     }
-    var node = new ReNode(op = ReOp.Group, subexpr = ore as value, at = range(offset, next(ore) + 1))
+    var node = new ReNode(op = ReOp.Group, subexpr = body, at = range(offset, body.at.y + 1))
     if (non_capturing) {
         node.index = -1
     }
@@ -588,32 +593,29 @@ def private mk_union(var left, right : ReNode?) : ReNode? {
     }
 }
 
-def private  re_re(expr : string; offset : int) : MaybeReNode {
+def private mk_empty(offset : int) : ReNode? =>
+    new ReNode(op = ReOp.Empty, at = range(offset, offset))
+
+//! an empty pattern, group or alternative parses to an `Empty` node
+def private  re_re(expr : string; offset : int) : ReNode? {
     trace("re_re", offset)
-    if (eos(expr, offset)) return nada()
     var cofs = offset
     var last : ReNode?
     while (!eos(expr, cofs)) {
         if (at(expr, cofs) == '|') {
             if (last == null) {
-                note("syntax error, nada | union", cofs)
-                return nada()
+                last = mk_empty(cofs)
             }
-            var oright = re_re(expr, cofs + 1)
-            if (oright is nothing) {
-                note("syntax error, re | nada", cofs + 1)
-                return nada()
-            }
-            last = mk_union(last, oright as value)
+            last = mk_union(last, re_re(expr, cofs + 1))
             cofs = last.at.y
         } else {
             var onext = re_basic(expr, cofs)
-            if (onext is nothing) return last == null ? nada() : maybe(last)
+            if (onext is nothing) break
             last = mk_concat(last, onext as value)
             cofs = last.at.y
         }
     }
-    return maybe(last)
+    return last != null ? last : mk_empty(cofs)
 }
 
 def private mk_quantifier(op : ReOp; var sub : ReNode?; min_rep, max_rep : int; is_lazy : bool;
@@ -714,14 +716,15 @@ def private re_basic(expr : string; offset : int) : MaybeReNode {  // nolint:STY
 }
 
 def private re_parse(expr : string) : ReNode? {
-    var ore = re_re(expr, 0)
-    if (ore is nothing) return null
-    let at = next(ore)
-    if (at != length(expr)) {
-        note("syntax error", at)
+    var root = re_re(expr, 0)
+    if (root.at.y != length(expr)) {
+        note("syntax error", root.at.y)
+        unsafe {
+            delete root
+        }
         return null
     }
-    return ore as value
+    return root
 }
 
 def public visit_top_down(var node : ReNode?; blk : block<(var n : ReNode?) : void>) {
@@ -755,9 +758,7 @@ def private re_assign_next(var re : Regex) {
                 node.sub_end = new ReNode(op = node.op, next = node, at = node.at, ends_pass = true)
             }
             node.subexpr.next = node.sub_end
-            let last_in_pass = is_last_in_pass(node)
-            let greedy_open = node.op == ReOp.Star || node.op == ReOp.Plus
-            node.rest_first = node.lazy || (!last_in_pass && greedy_open)
+            node.rest_first = node.lazy
             node.single_path = !has_choice(node.subexpr)
         } elif (node.op == ReOp.Lookahead || node.op == ReOp.NegativeLookahead) {
             node.subexpr.next = null
@@ -778,8 +779,6 @@ def private has_choice(node : ReNode?) : bool {
     return has_choice(node.subexpr) || has_choice(node.left) || has_choice(node.right)
 }
 
-def private is_last_in_pass(node : ReNode?) : bool => node.next == null || node.next.ends_pass
-
 def private re_assign_groups(var re : Regex) {
     push(re.groups, (range(0), ""))
     visit_top_down(re.root) $(var node) {
@@ -796,11 +795,28 @@ def private re_assign_groups(var re : Regex) {
     }
 }
 
-def private re_assign_match_functions(var re : Regex) {
+//! groups are numbered in visiting order, so the ones inside a
+//! subtree are one run of indices
+def private captures_inside(var sub : ReNode?) : range {
+    var first = -1
+    var past = 0
+    visit_top_down(sub) $(var node) {
+        if (node.op == ReOp.Group && node.index >= 0) {
+            if (first == -1) {
+                first = node.index
+            }
+            past = node.index + 1
+        }
+    }
+    return first == -1 ? range(0) : range(first, past)
+}
+
+def private re_assign_match_functions(var re : Regex) {  // nolint:STYLE038 - one arm per node kind
     visit_top_down(re.root) $(var node) {  // nolint:STYLE037 - the ladder IS the node-kind dispatch table
         if (node.sub_end != null) {
             node.sub_end.fun2 = @@re_match2_quantifier_pass_end
             node.sub_end.gen2 = @@re_gen2_sub_end
+            node.captures = captures_inside(node.subexpr)
         }
         if (node.op == ReOp.Char) {
             if (re.caseInsensitive) {
@@ -850,6 +866,9 @@ def private re_assign_match_functions(var re : Regex) {
         } elif (node.op == ReOp.Bos) {
             node.fun2 = @@re_match2_bos
             node.gen2 = @@re_gen2_bos
+        } elif (node.op == ReOp.Empty) {
+            node.fun2 = @@re_match2_empty
+            node.gen2 = @@re_gen2_bos
         } elif (node.op == ReOp.Repeat) {
             node.fun2 = @@re_match2_quantifier
             node.gen2 = @@re_gen2_repeat
@@ -869,7 +888,8 @@ def private re_assign_match_functions(var re : Regex) {
             panic("unsupported {node.op}")
         }
         if (node.sub_end != null && node.op != ReOp.Group && is_one_character(node.subexpr)) {
-            node.cset = character_class(re, node.subexpr)
+            let cset = character_class(re, node.subexpr)
+            node.cset = cset
             node.fun2 = @@re_match2_char_run
         }
     }
@@ -1169,26 +1189,56 @@ def private re_committed_rest_first(var regex : Regex; var node : ReNode?; str :
     return null
 }
 
+//! the passes a run gave back wrote captures too: the groups go back
+//! to what the run found, and the passes it keeps, `base` to `kept`
+//! on the stack of stops, run again to write theirs
+def private re_keep_captures(var regex : Regex; var node : ReNode?; base, kept, saved : int) {
+    for (group in node.captures) {
+        regex.groups[group]._0 = node.run_captures[saved + group - node.captures.x]
+    }
+    if (node.captures.x == node.captures.y) return
+    for (stop in range(base, kept)) {
+        let pass_from = node.run_stops[stop]
+        let pass_to = node.run_stops[stop + 1]
+        re_run_pass(regex, node, pass_from, PassMode.reach, pass_to)
+    }
+}
+
 [inline]
 def private re_committed_longest_first(var regex : Regex; var node : ReNode?; str : uint8 const?;
                                        from : uint8 const?; done : int) : uint8 const? {
     var at = from
     var passes = done
     var found_empty = false
-    var stops : array<uint8 const?>
-    stops |> push(at)
+    let base = length(node.run_stops)
+    let saved = length(node.run_captures)
+    node.run_stops |> push(at)
+    node.run_captures |> reserve(saved + node.captures.y - node.captures.x)
+    for (group in node.captures) {
+        node.run_captures |> push(regex.groups[group]._0)
+    }
     while (node.max_rep == -1 || passes < node.max_rep) {
         let further = re_probe_pass(regex, node, at)
         found_empty = further == at
         if (further == null || further == at) break
         at = further
-        stops |> push(at)
+        node.run_stops |> push(at)
         passes++
     }
-    for (i in range(length(stops))) {
-        let rest = re_continue(regex, node, stops[length(stops) - 1 - i])
-        if (rest != null) return rest
+    let taken = length(node.run_stops) - 1
+    var rest : uint8 const?
+    var top = taken + 1
+    while (rest == null && top > base) {
+        top--
+        let stop = node.run_stops[top]
+        rest = re_continue(regex, node, stop)
     }
+    if (top < taken) {
+        re_keep_captures(regex, node, base, rest != null ? top : base, saved)
+    }
+    node.run_stops |> resize(base)
+    node.run_captures |> resize(saved)
+    if (rest != null) return rest
     return re_retry_choices(regex, node, str, passes > 0 || found_empty)
 }
 
@@ -1338,6 +1388,9 @@ def private re_match2_bos(var regex : Regex; var node : ReNode?; str : uint8 con
     }
 }
 
+def private re_match2_empty(var regex : Regex; var node : ReNode?;
+                            str : uint8 const?) : uint8 const? => re_continue(regex, node, str)
+
 [unsafe_deref]
 def private re_match2_word_boundary(var regex : Regex; var node : ReNode?; str : uint8 const?) : uint8 const? {
     if (log_match_enabled) {
@@ -1451,7 +1504,7 @@ def private re_early_out(var cset : CharSet; node : ReNode?) : bool {
             any = re_early_out(cset, sub) || any
         }
         return any
-    } elif (node.op == ReOp.Bos) {
+    } elif (node.op == ReOp.Bos || node.op == ReOp.Empty) {
         return true
     } elif (node.op == ReOp.WordBoundary || node.op == ReOp.NonWordBoundary) {
         return true
@@ -1932,6 +1985,8 @@ def private debug_re(node : ReNode?; tab : int) {  // nolint:STYLE037,STYLE038 -
         print("{repeat("\t",tab-1)})")
     } elif (node.op == ReOp.Bos) {
         print("Bos)")
+    } elif (node.op == ReOp.Empty) {
+        print("Empty)")
     } elif (node.op == ReOp.Repeat) {
         print(node.lazy ? "Repeat? \{{node.min_rep},{node.max_rep}\} " : "Repeat \{{node.min_rep},{node.max_rep}\} ")
         debug_re(node.subexpr, tab)
@@ -2106,13 +2161,7 @@ def private re_gen2_group(var node : ReNode?; var rnd : ReGenRandom; var str : S
         print("match2 group\n")
     }
     var nsub = node.subexpr
-    if (nsub != null) {
-        invoke(nsub.gen2, nsub, rnd, str)
-    }
-    var node2 = node.next
-    if (node2 != null) {
-        invoke(node2.gen2, node2, rnd, str)
-    }
+    invoke(nsub.gen2, nsub, rnd, str)
 }
 
 def private re_gen2_bos(var node : ReNode?; var rnd : ReGenRandom; var str : StringBuilderWriter) : void {

@@ -13,7 +13,9 @@ at the repo root.
   `expect` is a source or a fixture the suite feeds the tool, and a compile-fail fixture keeps
   the tool's own naming.
 - `.das_test` - per-folder gating dastest consults at the `--test` root: module availability and
-  the per-mode skips (`--use-aot`, `-jit`, `--ser`/`--deser`).
+  the per-mode skips (`--use-aot`, `-jit`, `--ser`/`--deser`). It skips `watchdog/` in every
+  mode: those tests wait on supervised children for minutes, so the `run_tests_watchdog` target
+  (`CMakeLists.txt`) runs the folder by name - on the nightly and in preflight's watchdog lanes.
 - `aot/CMakeLists.txt` - what `test_aot` compiles, folder by folder.
 - `<folder>/` - one topic area each; the folder is the first level of categorization, and
   `.das_test` gates on the folder name.
@@ -126,7 +128,7 @@ helpers as a path outside the tree, whatever its arguments name. `--root <dir>` 
 at another folder, which the gate's own test in `dastest/review_gate.das` (this folder) uses
 to run it over `dastest/_tests_gate_fixture/` and `dastest/_tests_shape_fixture/`.
 
-Ledgered: a test of `jit_tests/jit_artifacts.das` whose assertions read what a default cache
+Ledgered: a test of `jit_tests/jit_artifacts.das` or `jit_tests/jit_cross.das` whose assertions read what a default cache
 or a default output path holds writes under the tree on purpose. The DLL-cache test names `.cache/daslang/<namespace>/`:
 the default JIT DLL cache names each DLL by a hash of its content and cleans its DLLs only at
 that default home - an explicitly set `jit_output_path` turns both off - and its probe script
@@ -134,6 +136,13 @@ sits under `test_temp_dir()`, so the namespace (a hash of the script's path) is 
 run and the test removes that directory when it ends. Such a test starts its `-jit` children
 without a module-cache flag for the same reason: the default caches they fill are the subject.
 A test of that file that reads no default cache is not ledgered.
+
+Ledgered: a pass of an external validator. `dastest/check_cache.das` (repo root) records it as an
+empty file under `.cache/daslang/checks/` in the tree, named by a hash of the input, the
+arguments and the tool, so that the interpreter, JIT and AOT sweeps share one record and a later
+run starts no validator for it. Two runs that record the same pass write the same empty file.
+The record is the subject of that write, so it stays; the cache's own test points it at
+`test_temp_dir()`.
 
 ## What `test_aot` compiles and runs {#test-aot}
 

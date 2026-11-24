@@ -150,9 +150,6 @@ struct IsoInput {
     deadlines : array<float>
 }
 
-//! a file's deadline: the per-file budget plus every `[test(timeout =
-//! N)]` the file declares, read from its text - a test that raises
-//! its own budget raises the file's by the same amount
 //! the sum of the `[test(timeout = N)]` budgets a file declares
 def private declared_timeouts(file : string implicit) : float {
     let c <- census_text(file, fread(file))
@@ -161,11 +158,6 @@ def private declared_timeouts(file : string implicit) : float {
         total += e.timeoutSec
     }
     return total
-}
-
-def private file_deadline(file : string; perFileTimeout : float) : float {
-    return perFileTimeout if (perFileTimeout <= 0.0)
-    return perFileTimeout + declared_timeouts(file)
 }
 
 def private sum(values : array<float> implicit) : float {
@@ -536,7 +528,7 @@ def private open_result_cache(test_args : DastestArgs; dastest_root : string;
 
 def private record_pass(cache : ResultCache; file : string implicit; status : SuiteResult implicit;
                         inputs : array<string> implicit) {
-    return if (empty(cache.dir) || empty(inputs) || status.failed + status.errors != 0)
+    return if (empty(cache.dir) || empty(inputs))
     var all := inputs
     all |> push_from(cache.runnerInputs)
     cache_store(cache_entry(cache.dir, file, cache.keyArgs), status, all)
@@ -584,6 +576,11 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
             return 1
         }
         test_args.run_env |> push(decoded.text)
+    }
+    if (test_args.skip_fully_cached && empty(test_args.module_cache_dir)) {
+        log::red("command-line args: --skip-fully-cached needs --module-cache-dir, "
+            + "the folder of the records it reads")
+        return 2
     }
     let badRunEnv = find_index_if(test_args.run_env) $(pair) => find(pair, "=") <= 0
     if (badRunEnv >= 0) {
@@ -715,7 +712,7 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
             let hit = cache_lookup(cache_entry(cache.dir, f, cache.keyArgs))
             return false if (is_none(hit))
             res += unwrap(hit)
-            log::green("CACHED {ctx.uriPaths ? file_name_to_uri(f) : f}")
+            suite::log_cached(ctx, f)
             return true
         }
         let served = collected - length(files)
@@ -756,7 +753,7 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
         var totalThreads = test_args.isolated_mode_threads
         if (totalThreads == 0) {
             totalThreads = (tests_jit_enabled()
-                ? default_jit_isolated_threads(get_total_hw_threads())
+                ? default_isolated_threads(get_total_hw_threads())
                 : max(1, get_total_hw_threads() * 2))
         }
         let testTimeout = test_args.test_timeout
@@ -815,41 +812,47 @@ def main() : int {  // nolint:STYLE037,STYLE038 - CLI dispatch, one arm per mode
         let moduleCacheFlag = (empty(test_args.module_cache_dir) ? ""
             : (" --worker-module-cache-dir "
                 + base64_encode(test_args.module_cache_dir)
-                + (test_args.verbose ? " --verbose" : "")))
+                + (test_args.verbose ? " --verbose" : "")
+                + (test_args.skip_fully_cached ? " --skip-fully-cached" : "")))
+        //! a worker keys its passes by its own arguments: the caller's
+        //! stamp crosses as one shell-safe word
+        let passStampFlag = (empty(test_args.pass_stamp) ? ""
+            : " --pass-stamp {base64_encode(test_args.pass_stamp)}")
         let runEnvFlags = join([for (pair in test_args.run_env);
             " --worker-run-env {base64_encode(pair)}"], "")
         let cmdSuffix = (" {benchstr}{log::useTtyColors ? " --color" : ""}"
             + "{headlessFlag}{stackExcFlag}{failuresOnlyFlag}"
-            + "{useAotFlag}{compileOnlyFlag}{jitFlags}{moduleCacheFlag}{runEnvFlags}")
+            + "{useAotFlag}{compileOnlyFlag}{jitFlags}{moduleCacheFlag}{passStampFlag}"
+            + "{runEnvFlags}")
         let batchSize = max(1, test_args.batch)
-        // Group files into batches of batchSize. Each batch is run by one
-        // worker subprocess (batchCmd); per-file singleCmds are kept so a
-        // crash can be re-dispatched one-process-per-file.
+        // Each batch is run by one worker subprocess (batchCmd); per-file
+        // singleCmds are kept so a crash can be re-dispatched
+        // one-process-per-file.
+        let budgets <- [for (f in files); declared_timeouts(f)]
+        let plan <- isolated_batches(budgets, batchSize)
         var batches : array<IsoInput>
-        var bidx = 0
-        while (bidx < totalFiles) {
-            let hi = min(bidx + batchSize, totalFiles)
-            let bn = hi - bidx
+        batches |> reserve(length(plan))
+        for (members in plan) {
+            let bn = length(members)
             var bUris, bFiles, bSingles : array<string>
             var bDeadlines : array<float>
             bUris |> reserve(bn)
             bFiles |> reserve(bn)
             bSingles |> reserve(bn)
             bDeadlines |> reserve(bn)
-            for (j in range(bidx, hi)) {
+            for (j in members) {
                 let file = files[j]
                 let uri = ctx.uriPaths ? file_name_to_uri(file) : file
                 bUris |> push(clone_string(uri))
                 bFiles |> push(clone_string(file))
                 bSingles |> push(build_iso_cmd([clone_string(file)], cmdPrefix, cmdSuffix))
-                bDeadlines |> push(file_deadline(file, testTimeout))
+                bDeadlines |> push(testTimeout <= 0.0 ? testTimeout : testTimeout + budgets[j])
             }
             let bCmd = build_iso_cmd(bFiles, cmdPrefix, cmdSuffix)
             delete bFiles
             batches |> emplace(
                                IsoInput(uris <- bUris, batchCmd = clone_string(bCmd),
                                         singleCmds <- bSingles, deadlines <- bDeadlines))
-            bidx = hi
         }
         let numBatches = length(batches)
         let workerLimit = max(1, numBatches)
