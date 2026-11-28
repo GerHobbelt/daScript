@@ -15,8 +15,8 @@ template<> struct das::cast <Point3>  : cast_fVec<Point3> {};
 namespace das {
     template <>
     struct typeFactory<Point3> {
-        static TypeDeclPtr make(const ModuleLibrary &) {
-            auto t = new TypeDecl(Type::tFloat3, cppBindingLineInfo("Point3"));
+        static TypeDeclPtr make(const ModuleLibrary & lib) {
+            auto t = new TypeDecl(Type::tFloat3, cppBindingLineInfo(lib.getThisModule(), "Point3"));
             t->alias = "Point3";
             t->aotAlias = true;
             return t;
@@ -431,7 +431,7 @@ struct PtrSlotsAnnotation final : ManagedStructureAnnotation<PtrSlots,false> {
         return new TypeDecl(*atType);
     }
     virtual SimNode * simulateGetAt ( Context & context, const LineInfo & at, const TypeDeclPtr &,
-                                     SimNode * rv, SimNode * idx, uint32_t ofs ) const override {
+                                     SimNode * rv, SimNode * idx, uint32_t ofs, bool /*isConst*/ ) const override {
         return context.code->makeNode<SimNode_PtrSlotsAt>(at, rv, idx, ofs);
     }
     virtual JitTarget jitGetAt ( Type indexType ) const override {

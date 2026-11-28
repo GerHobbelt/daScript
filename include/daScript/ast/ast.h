@@ -540,10 +540,10 @@ namespace das
         virtual SimNode * simulateNullCoalescing ( Context &, const LineInfo &, SimNode *, SimNode * ) const { return nullptr; }
         virtual SimNode * simulateGetNew ( Context &, const LineInfo & ) const { return nullptr; }
         virtual SimNode * simulateGetAt ( Context &, const LineInfo &, const TypeDeclPtr &,
-                                         SimNode *, SimNode *, uint32_t ) const { return nullptr; }
+                                         SimNode *, SimNode *, uint32_t, bool /*isConst*/ ) const { return nullptr; }
         virtual SimNode * simulateGetAtR2V ( Context &, const LineInfo &, const TypeDeclPtr &,
-                                            SimNode *, SimNode *, uint32_t ) const { return nullptr; }
-        virtual SimNode * simulateGetIterator ( Context &, const LineInfo &, SimNode * ) const { return nullptr; }
+                                            SimNode *, SimNode *, uint32_t, bool /*isConst*/ ) const { return nullptr; }
+        virtual SimNode * simulateGetIterator ( Context &, const LineInfo &, SimNode *, bool /*isConst*/ ) const { return nullptr; }
         virtual bool constIndexLayout ( uint32_t &, uint32_t & ) const { return false; }
         // data walker
         virtual void walk ( DataWalker &, void * ) { }
@@ -1303,6 +1303,9 @@ namespace das
         // src/ast/ARCHITECTURE.md#module-cache-read; after the das-visible fields
         bool registersAtCompile = false;
         void noteRegistrationAtCompile () { if ( !macroContext ) registersAtCompile = true; }
+        // the FileInfos this module owns: its c++ binding one and the ones a module cache read created
+        vector<FileInfoPtr> cachedFileInfos;
+        das_hash_map<string, FileInfo *> cppBindingFileInfos;
     private:
         Module * next = nullptr;
         unique_ptr<FileInfo>    ownFileInfo;
