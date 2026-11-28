@@ -40,6 +40,7 @@ Every `.das` benchmark file in this directory tree is listed below, grouped by s
 
 | File | Description |
 |---|---|
+| `attribute_effects.das` | One loop per LLVM attribute the JIT emits, each behind a `[hint(noinline)]` boundary where LLVM cannot recover the fact itself: `panic` as `noreturn` keeps a by-reference accumulator in a register, the heap allocator's `noalias` return does the same for a fresh `new` struct read through an indirect index, and a returned reference's `dereferenceable` lets its read move out of a conditional loop |
 | `attributes.das` | JIT-vs-AOT loops where the JIT uses facts das proves: a side-effect-free builtin on values is hoisted out of a loop, array headers carry TBAA so indexed loops vectorize, and `options bound_check_elision` drops proven checks (the C++ AOT keeps them). Run as the `primitives.das` row says |
 | `primitives.das` | Per-primitive JIT-vs-AOT cost probes, grouped as `iteration` / `calls` / `compare` / `containers` / `dispatch` / `pipelines` / `interop`: `das_iterator` over range / array / fixed array / `each()` Sequence / generator, `SimPolicy_String::Equ` vs `jit_str_cmp`, and the `addInterop` builtins (`SimNode_AotInterop` vs `jit_simnode_interop`). `pipelines` prices realistic composites - `sort_block` (one comparator invoke per comparison) against `sort_default`, array clone, `finally` scope exit, string search. `dispatch` covers class-method calls (polymorphic and monomorphic receivers), table insert, `build_string`, struct clone and `try/recover` scope entry. `containers` covers table lookup by int and string key, array push growth, and float4 math. The `calls` group (`block_invoke` / `static_call` / `lambda_invoke` / `fnptr_invoke`) prices the das call boundary itself - AOT emits a native C++ signature, the JIT keeps the interpreter ABI (`vec4f(Context*, vec4f* args)`) and dispatches through `jit_call_or_fastcall`. The `generator` / `generator_while` pair guards `replaceGeneratorFor`: a range-source `for` inside a generator body must cost the same as the hand-written `while`, i.e. keep its counter in the capture frame rather than falling back to `each()` + `_builtin_iterator_first`/`next`. The AOT lane needs stubs: this dir is appended to the language suite in `tests/aot/CMakeLists.txt`, so run it as `bin/test_aot_subset dastest/dastest.das -- --bench --use-aot --test benchmarks/core/jit_aot/` against `-jit` on the same binary |
 
@@ -131,7 +132,16 @@ Small-table regime micro-benchmarks (N from 1 to 64) - the load profile the larg
 
 | File | Description |
 |---|---|
+| `bench_arr_at_i64.das` | Array read and write with an `int`, `int64` and `uint64` index, same loop shape for all three |
+| `bench_double_index.das` | A table indexed by an element of another table: fixed arrays and arrays of `int` and `uint8`, local, global and argument; the Doom column loops through global `uint8` pointers; a class-then-transition automaton step |
+| `bench_global_at.das` | Global array and global fixed array read and write by index in a context that is not solid (the global is found by name hash) |
+| `bench_global_local_op2.das` | A global combined with a local in a binary operation under `options solid_context` |
+| `bench_ptr_at.das` | `p[i]` read through a pointer: local, argument, global and field pointer; local, expression, constant and `uint` index; `int`, `uint8` and `float3` elements |
+| `bench_ptr_set.das` | `p[i] = value` and `*p = value` through a pointer, `int` and `uint8` elements, with and without a narrowing cast on the value |
+| `bench_small_int_at.das` | Array and fixed-array read of `uint8`, `uint16` and `int16` elements cast to `int` or `uint` |
+| `bench_table_index_i64.das` | Table read with an `int`, `int64` and `uint64` key, same loop shape for all three |
 | `bench_v_ldu.das` | Fusion-engine `Op2At` array-indexed read at sizeof(T)  in  {4,8,12,16} - int, int64, float3, float4. Used to compare DAS_FUSION=0 vs current `DAS_LDU_WORKHORSE` ladder vs `v_zero+memcpy(sizeof(CTYPE))` |
+| `bench_widen_read.das` | A small int cast to `int` or `uint` when read from a loop variable, a field of a loop variable, a local struct field and an argument struct field |
 
 ## sql/
 

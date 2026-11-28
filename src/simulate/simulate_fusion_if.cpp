@@ -39,13 +39,13 @@ namespace das {
 #undef IMPLEMENT_ANY_OP1_NODE
 #define IMPLEMENT_ANY_OP1_NODE(INLINE,OPNAME,TYPE,CTYPE,RCTYPE,COMPUTE) \
     struct SimNode_Op1##COMPUTE : SimNode_Op1If { \
-        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override { \
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override { \
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res == 0 ) { \
-                return if_true->eval(context); \
+                DAS_NO_MERGE return if_true->eval(context); \
             } else { \
-                return if_false->eval(context); \
+                DAS_NO_MERGE return if_false->eval(context); \
             } \
             return v_zero(); \
         } \
@@ -53,9 +53,9 @@ namespace das {
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res == 0 ) { \
-                return if_true->eval##TYPE(context); \
+                DAS_NO_MERGE return if_true->eval##TYPE(context); \
             } else { \
-                return if_false->eval##TYPE(context); \
+                DAS_NO_MERGE return if_false->eval##TYPE(context); \
             } \
         } \
     };
@@ -80,13 +80,13 @@ namespace das {
 #undef IMPLEMENT_ANY_OP1_NODE
 #define IMPLEMENT_ANY_OP1_NODE(INLINE,OPNAME,TYPE,CTYPE,RCTYPE,COMPUTE) \
     struct SimNode_Op1##COMPUTE : SimNode_Op1If { \
-        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override { \
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override { \
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res ) { \
-                return if_true->eval(context); \
+                DAS_NO_MERGE return if_true->eval(context); \
             } else { \
-                return if_false->eval(context); \
+                DAS_NO_MERGE return if_false->eval(context); \
             } \
             return v_zero(); \
         } \
@@ -94,9 +94,9 @@ namespace das {
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res ) { \
-                return if_true->eval##TYPE(context); \
+                DAS_NO_MERGE return if_true->eval##TYPE(context); \
             } else { \
-                return if_false->eval##TYPE(context); \
+                DAS_NO_MERGE return if_false->eval##TYPE(context); \
             } \
         } \
     };
@@ -111,7 +111,7 @@ namespace das {
 #undef IMPLEMENT_ANY_OP1_NODE
 #define IMPLEMENT_ANY_OP1_NODE(INLINE,OPNAME,TYPE,CTYPE,RCTYPE,COMPUTE) \
     struct SimNode_Op1##COMPUTE : SimNode_Op1If { \
-        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override { \
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override { \
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res == 0 ) { \
@@ -132,7 +132,7 @@ namespace das {
 #undef IMPLEMENT_ANY_OP1_NODE
 #define IMPLEMENT_ANY_OP1_NODE(INLINE,OPNAME,TYPE,CTYPE,RCTYPE,COMPUTE) \
     struct SimNode_Op1##COMPUTE : SimNode_Op1If { \
-        DAS_EVAL_ABI virtual vec4f eval ( Context & context ) override { \
+        virtual vec4f DAS_EVAL_ABI eval ( Context & context ) override { \
             DAS_PROFILE_NODE \
             auto res =  *(CTYPE *)(subexpr.compute##COMPUTE(context)); \
             if ( res ) { \

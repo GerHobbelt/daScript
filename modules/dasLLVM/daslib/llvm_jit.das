@@ -87,6 +87,15 @@ struct SLabel {
     blk : LLVMOpaqueBasicBlock?
 }
 
+//! a das scalar or pointer value is never undef; a vector is left
+//! out, since a float3 travels in a float4 whose last lane nobody
+//! wrote
+def private is_noundef_type(t : LLVMOpaqueType?) : bool {
+    let kind = LLVMGetTypeKind(t)
+    return (kind == LLVMTypeKind.LLVMIntegerTypeKind || kind == LLVMTypeKind.LLVMPointerTypeKind
+        || kind == LLVMTypeKind.LLVMFloatTypeKind || kind == LLVMTypeKind.LLVMDoubleTypeKind)
+}
+
 // Use internal linkage without unnamed address so symbol names are preserved in the
 // object file's .symtab, making backtraces and debuggers (lldb/gdb) readable.
 def set_debug_linkage(value : LLVMOpaqueValue?) {
@@ -683,8 +692,21 @@ class public LlvmJitVisitor : AstVisitor {
     [arch(at="../ARCHITECTURE.md#pointer-alias-model")]
     def apply_impl_param_attrs(fn : LLVMOpaqueValue?; arguments : dasvector`ptr`Variable; result : TypeDeclPtr; captureType : LLVMOpaqueType?; isCmres : bool; annotations : AnnotationList; use_option_flags : bool) {
         var inscope nat <- build_noalias_list(annotations)
+        if (!isCmres && result != null && result.isRef && result.sizeOf > 0) {
+            LLVMAddAttributeAtIndex(fn, 0u, attributes.nonnull)
+            LLVMAddAttributeAtIndex(fn, 0u, LLVMCreateEnumAttribute(g_ctx,
+                LLVMGetEnumAttributeKindForName("dereferenceable"), uint64(result.sizeOf)))
+            LLVMAddAttributeAtIndex(fn, 0u, LLVMCreateEnumAttribute(g_ctx,
+                LLVMGetEnumAttributeKindForName("align"), uint64(result.alignOf)))
+        }
+        if (is_noundef_type(LLVMGetReturnType(LLVMGlobalGetValueType(fn)))) {
+            LLVMAddAttributeAtIndex(fn, 0u, attributes.noundef)
+        }
         for (a, ai in arguments, ucount()) {
             var param = LLVMGetParam(fn, ai)
+            if (is_noundef_type(LLVMTypeOf(param))) {
+                LLVMAddAttributeToFunctionArgument(fn, ai, attributes.noundef)
+            }
             if (a._type.isRef) {
                 LLVMSetParamAlignment(param, uint(a._type.alignOf))
                 LLVMAddAttributeToFunctionArgument(fn, ai, attributes.nonnull)
@@ -715,10 +737,18 @@ class public LlvmJitVisitor : AstVisitor {
         }
         LLVMAddAttributeToFunctionArgument(fn, nai, attributes.nocapture)
         LLVMAddAttributeToFunctionArgument(fn, nai, attributes.noalias)        // context
+        LLVMAddAttributeToFunctionArgument(fn, nai, attributes.nonnull)
+        LLVMAddAttributeToFunctionArgument(fn, nai, attributes.noundef)
         LLVMSetParamAlignment(LLVMGetParam(fn, nai++), 16u)
         if (isCmres) {
             LLVMAddAttributeToFunctionArgument(fn, nai, attributes.nocapture)
             LLVMAddAttributeToFunctionArgument(fn, nai, attributes.noalias)    // cmres
+            LLVMAddAttributeToFunctionArgument(fn, nai, attributes.nonnull)
+            LLVMAddAttributeToFunctionArgument(fn, nai, attributes.noundef)
+            if (result.sizeOf > 0) {
+                LLVMAddAttributeToFunctionArgument(fn, nai, LLVMCreateEnumAttribute(g_ctx,
+                    LLVMGetEnumAttributeKindForName("dereferenceable"), uint64(result.sizeOf)))
+            }
             LLVMSetParamAlignment(LLVMGetParam(fn, nai), uint(result.alignOf))
         }
     }
@@ -1538,6 +1568,10 @@ class public LlvmJitVisitor : AstVisitor {
                            is_cmres : bool; name : string) {
         let start = is_cmres ? 1u : 0u
         var ccall = LLVMBuildCall2(g_builder, fn_type, loaded_func, params, name)
+        if (func.moreFlags2.noReturn) {
+            LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.noreturn)
+            LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.cold)
+        }
         if (func.sideEffectFlags == bitfield(0)) {
             LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)     // TODO: better no-unwind?
             LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
@@ -1759,6 +1793,21 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMMDNodeInContext(g_ctx, null, 0u))
         }
         return load_inst
+    }
+
+    //! context->globals and ->shared are allocated 16-aligned before
+    //! any jitted code runs and never move
+    def mark_context_block_load(load_inst : LLVMOpaqueValue?) {
+        let empty = LLVMMetadataAsValue(g_ctx, LLVMMDNodeInContext2(g_ctx, null, 0ul))
+        for (kind in fixed_array("invariant.load", "nonnull", "noundef")) {
+            let kind_id = LLVMGetMDKindIDInContext(g_ctx, kind, uint(length(kind)))
+            LLVMSetMetadata(load_inst, kind_id, empty)
+        }
+        var align : LLVMOpaqueMetadata? [1]
+        align[0] = LLVMValueAsMetadata(LLVMConstInt(types.t_int64, 16ul, 0))
+        let align_md = LLVMMDNodeInContext2(g_ctx, array_data_ptr(align), 1ul)
+        LLVMSetMetadata(load_inst, LLVMGetMDKindIDInContext(g_ctx, "align", 5u),
+            LLVMMetadataAsValue(g_ctx, align_md))
     }
 
     def get_address_global(name : DllName; typ : LLVMOpaqueType? = null) : LLVMOpaqueValue? {
@@ -4286,7 +4335,10 @@ class public LlvmJitVisitor : AstVisitor {
                 var srange = getE(ssrc)
                 var sfrom = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(0ul), "range_from_{svar.name}")
                 var sto = LLVMBuildExtractElement(g_builder, srange, types.ConstI32(1ul), "range_to_{svar.name}")
-                var cmp_from_to = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntSLT, sfrom, sto, "")
+                let unsignedRange = (ssrc._type.baseType == Type.tURange
+                    || ssrc._type.baseType == Type.tURange64)
+                let lt = unsignedRange ? LLVMIntPredicate.LLVMIntULT : LLVMIntPredicate.LLVMIntSLT
+                var cmp_from_to = LLVMBuildICmp(g_builder, lt, sfrom, sto, "")
                 var okay = append_basic_block("for_{svar.name}_not_empty")
                 var not_okay = append_basic_block("for_{svar.name}_empty")
                 LLVMBuildCondBr(g_builder, cmp_from_to, okay, not_okay)
@@ -4483,7 +4535,15 @@ class public LlvmJitVisitor : AstVisitor {
             if (ssrc._type.isRange) {// range()->next()
                 let isRange64 = ssrc._type.baseType == Type.tRange64 || ssrc._type.baseType == Type.tURange64
                 var svar_v = LLVMBuildLoad2(g_builder, isRange64 ? types.t_int64 : types.t_int32, getV(svar), "")
-                svar_v = LLVMBuildAdd(g_builder, svar_v, LLVMConstInt(isRange64 ? types.t_int64 : types.t_int32, 1ul, 0), "")
+                //! the loop runs only while from < to, so the counter never wraps
+                let one = LLVMConstInt(isRange64 ? types.t_int64 : types.t_int32, 1ul, 0)
+                let unsignedRange = (ssrc._type.baseType == Type.tURange
+                    || ssrc._type.baseType == Type.tURange64)
+                if (unsignedRange) {
+                    svar_v = LLVMBuildNUWAdd(g_builder, svar_v, one, "")
+                } else {
+                    svar_v = LLVMBuildNSWAdd(g_builder, svar_v, one, "")
+                }
                 LLVMBuildStore(g_builder, svar_v, getV(svar))
                 var sto = range2[ssrc]
                 var rcond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, svar_v, sto, "")
@@ -6430,6 +6490,7 @@ class public LlvmJitVisitor : AstVisitor {
                     let coffset = expr.variable.flags.global_shared ? CONTEXT_OFFSET_OF_SHARED : CONTEXT_OFFSET_OF_GLOBALS
                     var gp = LLVMBuildGEP2(g_builder, types.t_int8, ctx_ptr, types.ConstI32(uint64(coffset)), "")
                     let global_ptr = LLVMBuildLoad2(g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
+                    mark_context_block_load(global_ptr)
                     let vptr = LLVMBuildGEP2(g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(expr.variable.stackTop)), "")
                     tryV = LLVMBuildPointerCast(g_builder, vptr, get_type_pointer(expr.variable._type), "global_var_{expr.variable.name}")
                 }
@@ -8296,6 +8357,7 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                             let coffset = glob.flags.global_shared ? CONTEXT_OFFSET_OF_SHARED : CONTEXT_OFFSET_OF_GLOBALS
                             var gp = LLVMBuildGEP2(visitor.g_builder, types.t_int8, ctx_ptr, types.ConstI32(uint64(coffset)), "")
                             let global_ptr = LLVMBuildLoad2(visitor.g_builder, LLVMPointerType(types.t_int8, 0u), gp, "")
+                            visitor.mark_context_block_load(global_ptr)
                             vptr = LLVMBuildGEP2(visitor.g_builder, types.t_int8, global_ptr, types.ConstI32(uint64(glob.stackTop)), "")
                         }
                         // register CMRES destination so init expressions that return by copy/move
