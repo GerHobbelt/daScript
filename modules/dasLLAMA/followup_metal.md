@@ -88,8 +88,9 @@ Measured ceiling of ALL remaining converts (`DASLLAMA_METAL_PREFILL_SKIP=act_cvt
   prefill vs llama.cpp is the f32 elementwise traffic itself (their graph moves half the
   bytes through every norm/add/act pass and needs no cvt at all). Touches plane formats,
   every elementwise kernel, attention, the CPU-fallback paths, logits/readback - and
-  re-opens the numerics bars across the parity and prefill suites. ITS OWN ARC, planned;
-  the acceptance bar is the existing parity suites plus a pp/tg board A/B per class.
+  re-opens the numerics bars across the Metal parity and prefill cells of the llm area's
+  blocks. ITS OWN ARC, planned; the acceptance bar is those parity cells plus a pp/tg board
+  A/B per class.
 
 ## 6. The Metal kernel twins - the census for the Mac session (Boris, 2026-09-07)
 
@@ -578,7 +579,7 @@ either box reaches - leaving `MetalMoeMulMm<Fmt>T` covered by nothing. Unquirked
 `MoeSplitForm.t` arm in `moe_split_twin` over every split format, dispatched by
 `moe_mulmm_split_gate` off the f32 X panel against the same per-expert oracle its half-X sibling
 uses. The bar is the eight `*T` entries of `CENSUS_NEVER_DISPATCHED` in
-`tests/test_kernel_coverage.das` naming that arm as their coverage, the no-coverage note gone.
+`tests/_kernel_census.das` naming that arm as their coverage, the no-coverage note gone.
 
 ## 15. Metal review gates found the shape of
 
@@ -764,8 +765,8 @@ control the fused form's cells red against, and a control is kept, not retired.
 
 ## 35. No pass has deleted a Metal kernel the serving paths stopped reaching
 
-`tests/test_kernel_coverage.das` counts every compiled stamp's dispatches over the zoo and warns
-on a zero; it deletes nothing, because a zero says only that no stocked carrier reached the stamp.
+The kernel census (`tests/_kernel_coverage_cells.das`'s zoo, `tests/_kernel_census.das`'s verdict)
+counts every compiled stamp's dispatches over the zoo and warns on a zero; it deletes nothing, because a zero says only that no stocked carrier reached the stamp.
 Stamps a later form replaced stay compiled, tested and maintained. The work: for each stamp the
 census reads at zero on a full large-tier run, the reachability audit of its dispatch predicate -
 the gate, the knob and the model shapes that select it - and either a carrier that reaches it or
@@ -1233,3 +1234,13 @@ amplifies the staging more than kokoro's), the exact twins the A/B. The served-l
 (`tests/_tts_parity.das`, `tts_gpu_synthesis_lane`) gates counters and sample counts and logs its sample-wise
 waveform figure without a bar; a phase-insensitive instrument - a per-window spectral compare tolerant of one
 frame of shift - would gate the served lane end to end.
+
+## 77. The six low-bit members are not served on Metal
+
+The Metal tier serves none of `q20`, `q10`, `iq1s`, `iq1m`, `tq2` and `tq1`: `kq_fmt_gpu_supported`
+(`dasllama/dasllama_metal_shapes.das`) names none of them, and the Metal `kq_tile_stamp` ladders skip them by word -
+`MTL_ST2_SKIP`, `MTL_PKOWN_SKIP` (`dasllama/dasllama_metal_sites.das`), the embed ladder's `!b32 metal q20 q10`
+(`dasllama/dasllama_metal_kernels.das`) - so the flavor pick declines a plane of such a member at load, by site and
+member, and the CPU serves it. Done = every Metal ladder stamps each of the six members or names its skip, the
+members' Metal served cells pass, and the arm classes' profile mints of their CPU families (`followup_general.md`
+row 325) land.

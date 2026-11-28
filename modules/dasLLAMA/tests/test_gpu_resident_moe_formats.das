@@ -32,12 +32,14 @@ require dasllama/dasllama_math   // with_dasllama_jobque_: the cut block's compa
 require dasllama/dasllama_common   // Model
 require _cpu_gpu_model   // with_cpu_and_gpu_model, the forms, FeedRows
 require _format_census   // census_cell: the cut's every site in its own format
+require _kquant_cells   // kq_expert_sites_cell: the 1-bit carriers' K-quant native CPU form
 require _kv_codec_cells   // codec_env_why: the block's f16 mirror ask
 require daslib/strings_boost   // split: a fixture's census sites
 require dasllama/dasllama   // create_session: the fault form's refused window
 require dasllama/dasllama_cuda_decode   // cuda_window_planes_held: the FP4-chain fault form's planes
 require daslib/rtti   // this_context().last_exception: the refused window's text
 require strings   // find: the refusal's words
+require _metal_format_census_cells   // format_census_*: the NVFP4 cut's Metal census row
 
 let private QWEN15_MOE_EXPERTS = 60l   //! the carrier's routed experts a layer (Qwen1.5-MoE-A2.7B): a pool at or past it never fills
 let private SHARE_CELL_SLOTS = 16l     //! the share cell's pool: a quarter of the experts, so a step's misses outrun the free slots
@@ -71,7 +73,11 @@ def private host_rail_at() : HostRailAt => HostRailAt(met = g_moe_meet_cpu_exper
 //! since `at`, held into `h`: the meet handed the host experts over `what`; under `dev_rows` the rare rail read rows off the
 //! device planes; under `one_row_rail` the fed steps' host picks went through the rail
 def private witness_since(var h : Held; at : HostRailAt; one_row_rail, dev_rows : bool; what : string) {
-    h |> held_fact(g_moe_meet_cpu_experts > at.met, "the meet handed the host {g_moe_meet_cpu_experts - at.met} experts over {what}")
+    if (home_has_meet_chain()) {
+        h |> held_fact(g_moe_meet_cpu_experts > at.met, "the meet handed the host {g_moe_meet_cpu_experts - at.met} experts over {what}")
+    } else {
+        h |> held_cell_skip("the meet's host share over {what}: this home has no f16-fed expert chain (a Vulkan device without NV_coopmat2), so no window meets")
+    }
     if (dev_rows) {
         h |> held_fact(g_rare_dev_rows > at.dev_rows, "the rare rail read {g_rare_dev_rows - at.dev_rows} rows off the device planes over {what} - the kernels' rows are in the bar")
     }
@@ -420,8 +426,8 @@ def private with_matrix(t : T?; tag : string; fx : MoeFixture; set : MatrixCells
     delete forms
 }
 
-//! a matrix carrier's fixture: the format `tag`'s file, four host layers asked
-def private carrier(tag : string) : MoeFixture => MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-{tag}.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, host_layers_ask = 4l)
+//! a matrix carrier's fixture: the format `tag`'s file of form `stem` (`exps` every routed stack, `exps3` three layers'), four host layers asked
+def private carrier(tag : string; stem : string = "exps") : MoeFixture => MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-{stem}-{tag}.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, host_layers_ask = 4l)
 
 //! one [test] a format, so a run names one carrier a process (`--test-names test_moe_formats_<TYPE>`): under DASLLAMA_IMAGE=0 a loaded model's planes stay in the heap past its delete, and four carriers in one process exhaust the box
 [test(description = "Q2_K routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
@@ -579,7 +585,7 @@ def private nv4_cut_rows(t : T?; var r : Nv4CutRows; var m : Model; form : Model
     }
 }
 
-[test(description = "Qwen3-30B-A3B-7L NVFP4-pure, every weight site nv4 on the seven-block cut, with four of its seven routed layers on the host reads every site in its own format, and the one-copy host rail plus the nv4 kernels hold the CPU chain within the routed bar over one and two windows; the form loads once")]
+[test(description = "Qwen3-30B-A3B-7L NVFP4-pure, every weight site nv4 on the seven-block cut, with four of its seven routed layers on the host reads every site in its own format, and the one-copy host rail plus the nv4 kernels hold the CPU chain within the routed bar over one and two windows; on the Metal home's blob twin every routed stack loads as nv4 with every site native and the window and six steps ride the nv4 routed stamps and GEMV within 3.0 of the portable CPU chain; each form loads once")]
 def test_moe_formats_NVFP4_30B_cut(t : T?) {
     return if (!family_on(t, "qwen3moe"))
     var r : Nv4CutRows
@@ -589,19 +595,37 @@ def test_moe_formats_NVFP4_30B_cut(t : T?) {
     if (!empty(why)) {
         r.h |> held_skip("the cut's f16 mirror: {why}")
     } else {
-        if (gpu_want_cuda()) {   //! the fault form first: the form after it is the load that finds the seat lifted
-            forms |> push(device_form(regions = 1l, host_layers = NV4_CUT.host_layers_ask, cuda_mmq_fault = true) |> asking(KVDtype.f16))
-        }
+        // the fault form first: the form after it is the load that
+        // finds the seat lifted
+        forms_or_skips(t, forms, NV4_CUT.file,
+            [device_form(regions = 1l, host_layers = NV4_CUT.host_layers_ask, cuda_mmq_fault = true) |> asking(KVDtype.f16)],
+            cuda_home_why())
         forms |> push(device_form(regions = 1l, host_layers = NV4_CUT.host_layers_ask) |> asking(KVDtype.f16))
+    }
+    let census = format_census_nv4_moe()
+    let census_cpu = cpu_cells_form(backend = "portable")
+    var census_kept : CensusKept
+    if (any_arm_on([census.arm])) {
+        forms |> push(metal_form(ctx = CENSUS_CELLS_CTX))
+        if (empty(metal_build_why())) {
+            forms |> push(census_cpu)
+        }
     }
     let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, arena = 1, plain_steps = false)
     var ran = false
     with_cuda_mmq_winners() {
         ran = with_cpu_and_gpu_model(t, "llm", "Qwen3-30B-A3B-7L-NVFP4-pure-local.gguf", MOE_CUT_CTX, forms) $(var m, form) {
-            nv4_cut_rows(t, r, m, form)
+            if (form.on_metal) {
+                format_census_metal(t, m, form, census, census_kept)
+            } elif (!form.on_gpu && same_cpu_load(form, census_cpu)) {
+                format_census_cpu(t, m, form, census, census_kept)
+            } else {
+                nv4_cut_rows(t, r, m, form)
+            }
         }
     }
     restore_stream_pins(pins)
+    format_census_verdict(t, census, census_kept)
     held_within(t, r.h, "{NV4_CUT.file}: ", false)
     if (ran) {
         with_dasllama_jobque_() {
@@ -701,6 +725,72 @@ def test_moe_formats_Q5_1(t : T?) {
     }
 }
 
+//! a 1-bit carrier's K-quant native CPU form: its cell reads layer 3's routed gate and up stacks off their own bytes
+def private lowbit_sites_form() : ModelForm => cpu_cells_form(kq_native = KqNative.on_q40)
+
+//! the matrix's forms of a 1-bit carrier and its K-quant native CPU form (`lowbit_sites_form`)
+def private lowbit_sites_forms(forms : array<ModelForm>) : array<ModelForm> {
+    var all := forms
+    all |> push(lowbit_sites_form())
+    return <- all
+}
+
+//! one form's rows of a low-bit member's routed carrier (member `f` on the gate and up stacks of three layers), under the member's
+//! census: the device form ran its stamps, a CPU form none; on the K-quant native CPU form (`lowbit_sites_form`) layer 3's routed
+//! gate and up stacks serve their own bytes (`kq_expert_sites_cell`)
+def private lowbit_matrix_rows(t : T?; var r : MatrixRows; var m : Model; form : ModelForm; f : KqFmt) {
+    lowbit_census_ran(t, f, form, "the {f} gate and up stacks") {
+        if (!alone_pass_of(form, lowbit_sites_form())) {
+            matrix_form_rows(t, r, m, form)
+            return
+        }
+        let path = path_join(models_dir(), r.fx.file)
+        unsafe {   //! the cell reads the block's model by reference
+            t |> run("{r.fx.file}: layer 3's routed gate and up stacks serve their own {f} bytes on the CPU") @capture(& m)(t : T ?) {
+                kq_expert_sites_cell(t, m, path, f, 3l, false)
+            }
+        }
+    }
+}
+
+[test(description = "TQ2_0 routed gate and up experts on layers 3, 11 and 19 (their down stacks the file's Q4_0, the 1408-wide rows off the 256 lattice; every other routed stack Q8_0) under four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, the device form counting the tq2 stamps and a CPU form none of them; the form loads once")]
+def test_moe_formats_TQ2_0(t : T?) {
+    with_matrix(t, "TQ2_0", carrier("TQ2_0", "exps3"), MatrixCells.formats) $(var r, forms) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ2_0.gguf", MATRIX_CTX, forms) $(var m, form) {
+            lowbit_matrix_rows(t, r, m, form, KqFmt.tq2)
+        }
+    }
+}
+
+[test(description = "TQ1_0 routed gate and up experts on layers 3, 11 and 19 (their down stacks the file's Q4_0, the 1408-wide rows off the 256 lattice; every other routed stack Q8_0) under four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, the device form counting the tq1 stamps and a CPU form none of them; the form loads once")]
+def test_moe_formats_TQ1_0(t : T?) {
+    with_matrix(t, "TQ1_0", carrier("TQ1_0", "exps3"), MatrixCells.formats) $(var r, forms) {
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-TQ1_0.gguf", MATRIX_CTX, forms) $(var m, form) {
+            lowbit_matrix_rows(t, r, m, form, KqFmt.tq1)
+        }
+    }
+}
+
+[test(description = "IQ1_S routed gate and up experts on layers 3, 11 and 19 (their down stacks the file's IQ4_NL, the 1408-wide rows off the 256 lattice; every other routed stack Q8_0) under four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, the device form counting the iq1s stamps and a CPU form none of them; on the K-quant native CPU form, on every box, the routed sites load native - layer 3's gate and up stacks as iq1s - and their expert 0 rows match the file rows' dot within f32 reassociation; each form loads once")]
+def test_moe_formats_IQ1_S(t : T?) {
+    with_matrix(t, "IQ1_S", carrier("IQ1_S", "exps3"), MatrixCells.formats) $(var r, forms) {
+        var inscope all <- lowbit_sites_forms(forms)
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_S.gguf", MATRIX_CTX, all) $(var m, form) {
+            lowbit_matrix_rows(t, r, m, form, KqFmt.iq1s)
+        }
+    }
+}
+
+[test(description = "IQ1_M routed gate and up experts on layers 3, 11 and 19 (their down stacks the file's IQ4_NL; every other routed stack Q8_0) under four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows, the device form counting the iq1m stamps and a CPU form none of them; on the K-quant native CPU form, on every box, the routed sites load native - layer 3's gate and up stacks as iq1m - and their expert 0 rows match the file rows' dot within f32 reassociation; each form loads once")]
+def test_moe_formats_IQ1_M(t : T?) {
+    with_matrix(t, "IQ1_M", carrier("IQ1_M", "exps3"), MatrixCells.formats) $(var r, forms) {
+        var inscope all <- lowbit_sites_forms(forms)
+        return with_cpu_and_gpu_model(t, "llm", "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps3-IQ1_M.gguf", MATRIX_CTX, all) $(var m, form) {
+            lowbit_matrix_rows(t, r, m, form, KqFmt.iq1m)
+        }
+    }
+}
+
 [test(description = "MXFP4 routed experts on four host layers, read off the device planes through the one-copy rare rail, hold the CPU chain's logits within the routed bar over one and two windows; the form loads once")]
 def test_moe_formats_MXFP4(t : T?) {
     with_matrix(t, "MXFP4", carrier("MXFP4"), MatrixCells.formats) $(var r, forms) {
@@ -713,7 +803,7 @@ def test_moe_formats_MXFP4(t : T?) {
 //! the expert cache at half: twenty of the Q4_K file's routed layers streamed under a budget keeping about half of each layer's experts resident, the misses read off the lane into the ring - the fed steps' picks against the CPU chain, the on-demand reads the witness
 [test(description = "Under a 3500 MB expert cache over twenty Q4_K host layers the misses read off the lane on demand within the CPU chain's routed bar, and a second feed with the saved heat profile reads fewer planes")]
 def test_moe_formats_expert_cache(t : T?) {
-    own_load("the cell loads the Q4_K file twice through the image rail, minting its device lane beside the file, and the first load's drop writes the heat profile beside that lane which the second load reads: the reload is the claim")
+    own_load("reloads the model: the Q4_K file loaded twice through the image rail, the first load's drop writing beside its device lane the heat profile the second load reads")
     let fx = MoeFixture(file = "moe-formats/Qwen1.5-MoE-A2.7B-Chat-exps-Q4_K.gguf", shexp = true, bar_rel = MOE_LOGIT_BAR_REL, host_layers_ask = 20l, image = true)
     t |> run("Q4_K experts on twenty host layers under a 3500 MB expert cache: the misses read off the lane, the token command vs the CPU chain") @(ct : T?) {
         if (!g_env_engine.image) {
@@ -723,7 +813,8 @@ def test_moe_formats_expert_cache(t : T?) {
         let pins = pin_stream(MOE_HOST_FIRST, pf_stream = 1, arena = 1, plain_steps = false)
         let cache_was = expert_cache_mb_pin()
         set_expert_cache_mb(3500l)
-        remove("{path_join(models_dir(), fx.file)}.vulkan.dlim.heat")   //! an earlier run's profile would seat the first feed's hottest experts already
+        let home = gpu_want_cuda() ? "cuda" : "vulkan"
+        remove("{path_join(models_dir(), fx.file)}.{home}.dlim.heat")   //! an earlier run's profile would seat the first feed's hottest experts already
         let trim_pin = vulkan_trim_pin()   //! the lane mints untrimmed: the cell's reference pass is the all-CPU chain, which reads the planar planes
         set_vulkan_trim(false)
         with_gpu_kv_dtype(ct, KVDtype.f16) {

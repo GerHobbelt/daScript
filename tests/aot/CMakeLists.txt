@@ -376,6 +376,7 @@ SET(AOT_OPTIMIZATION_MODULE_FILES
     tests/optimization/_inline_scope_helper.das
     tests/optimization/_inline_unoptimized_scope_helper.das
     tests/optimization/_inline_unsafe_helper.das
+    tests/optimization/_loop_unroll_off_helper.das
     tests/optimization/_never_inline_module.das
     tests/optimization/_optimized_body_helper.das
 )
@@ -426,6 +427,7 @@ SET(AOT_LANGUAGE_MODULE_FILES
     tests/language/_distinct_fixture.das
     tests/language/_glob.das
     tests/language/_helper_foo.das
+    tests/language/_init_seed_helper.das
     tests/language/_invoke_cmres_global_helper.das
     tests/language/_lambda_vis_inner.das
     tests/language/_lambda_vis_mid.das
