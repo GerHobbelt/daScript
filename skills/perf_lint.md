@@ -87,11 +87,33 @@ pointers is emptied on every exit of the function that fills it: LINT034 reports
 pointer still in it on return.
 
 A sizing call whose destination reaches a `@scratch` declaration is not descended into - a struct
-field, a by-ref helper parameter, or a module global (`var @scratch g : array<T>`; the annotation
-goes AFTER `var`, before it is a syntax error). The mark covers the sizing set
-(`resize`/`reserve`/`push*`/`emplace`/`insert`/`erase`/`pop`/`clear`) and **table indexing**
-(`t[k]` inserts on a miss), and it follows local reference bindings (`var lst & = s.bufs[b]`
-carries the mark).
+field, a local, a by-ref helper parameter, or a module global (`var @scratch g : array<T>`; the
+annotation goes AFTER `var`, before it is a syntax error). The mark covers the sizing set
+(`resize`/`resize_no_init`/`reserve`/`ensure_capacity`/`push*`/`emplace`/`insert`/`erase`/`pop`/
+`clear` and the `scratch_*` one-shots), `delete` of the buffer (every finalizer the delete reaches
+is still walked, generated or written, through fields, elements and pointees: what each one frees
+of its own object is the delete, and anything else in it is held to the contract), and **table
+indexing** (`t[k]` inserts on a miss), and it follows local reference bindings
+(`var lst & = s.bufs[b]` carries the mark; `var x & = c ? s.a : s.b` carries it when every branch
+is `@scratch` or `@pool`).
+
+The mark exempts those operations on that buffer and nothing else. A function that takes a
+`@scratch` parameter is still walked: a pure sizing helper reads clean because nothing in it
+allocates but the sizing of its marked parameter, while a working function that fills a caller's
+buffer is held to the contract for everything else it does - a fresh local it grows, a log line, a
+`getenv`.
+
+The parameter mark is a promise the caller keeps. On a hot path, a buffer bound to a `@scratch` or
+`@pool` parameter - of a called function, a class method, or a stored function value - must itself be
+declared reused - a marked field, global or parameter, a reference to one, or a loop variable over one -
+or PERF026 reports the argument, naming the parameter and the callee: the helper's sizing of it is
+exempt only on that promise, so on an unmarked buffer it allocates. A by-value local of the calling
+function is made on every call, so neither its own mark nor a mark on one of its fields counts; a
+path through a pointer the local holds reaches the pointee, which keeps its marks. Pass a reused
+buffer, or hoist this one to persistent storage - a mark goes on a field, a global or a parameter;
+the mark travels up a chain of helpers one parameter at a time. A
+`[cold_path]` callee is not checked, and neither is a block invoked through a block parameter: its
+body is the caller's, which the check cannot see from the invoke.
 
 ### `@pool` - declaring a container that owns what it holds
 
@@ -141,8 +163,11 @@ Not a runtime flag: the annotation changes nothing about how the array grows - i
 reserve-first spelling a checked contract at every site that touches the buffer.
 
 On a hot path a `@scratch @exact_size` buffer sizes through a helper whose own parameter is `@scratch` too (an
-`ensure_capacity` then `resize` body, which also satisfies PERF032): a helper with an unmarked parameter is descended
-into, so the example's `reserve_resize` called on such a buffer reports PERF026 at its `reserve`.
+`ensure_capacity` then `resize` body, which also satisfies PERF032). Every helper is walked, and a helper's
+parameter carries an exemption only when the parameter itself is `@scratch` or `@pool` - the caller's mark does
+not cross the call - so the example's `reserve_resize`, whose parameter is only `@exact_size`, reports PERF026
+at its `reserve`. A reference bound through a ternary is `@exact_size` when either branch is: the contract binds
+whichever buffer arrives.
 
 ### Escape hatches, in order of preference
 
@@ -151,7 +176,9 @@ into, so the example's `reserve_resize` called on such a buffer reports PERF026 
 2. `@scratch` on the destination when it is a reused buffer, `@pool` when it owns what it holds.
 3. `// nolint:PERF026` **with a reason**, honored anywhere along the chain - anchor line, sink
    line, or any call site between. The sink often bottoms out in `daslib/builtin.das`, whose lines
-   are nobody's to annotate, so the call site that owns the decision is the honest place.
+   are nobody's to annotate, so the call site that owns the decision is the honest place. An
+   error message's interpolation on a hot path - a decline or refusal reason - is an accepted
+   suppression: `// nolint:PERF026` at the text, its reason saying it is an error message.
 4. `DAS_LINT_DISABLE=PERF028` for a whole run. With all three codes disabled the closure walk is
    skipped entirely, so this buys compile time and not just quiet.
 
@@ -160,7 +187,9 @@ into, so the example's `reserve_resize` called on such a buffer reports PERF026 
 - **Anything under a `panic(...)` argument** - a panic is fatal, so its interpolated message is on
   the abort path by construction.
 - **Macro-generated subtrees.** A rewritten stub stamps the caller's line onto its splice, so its
-  own machinery would otherwise be blamed on every call site.
+  own machinery would otherwise be blamed on every call site. The block the compiler wraps a
+  function's own statements in (a `=>` body's included) and a class method's `with (self)` are
+  not macro output: what is in them is read.
 - **Indirect calls.** An invoke through a function pointer or lambda cannot be resolved
   statically - annotate the implementations it reaches instead. Taking a function's address is
   not calling it.

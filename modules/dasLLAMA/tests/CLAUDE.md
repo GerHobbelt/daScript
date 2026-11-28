@@ -276,7 +276,8 @@ alone skips the whole test (`batchB8-kq` is not a substring of `batch`); `--arm 
 arm, and is the way to reach a sub-arm.
 
 MTP parity (`test_metal_mtp_parity.das`, suite `mtp`): `mtp-ffh-<tag>` = the half-x crowns (k4, k5, k6) pinned
-over the counting walk at depth 2: the verify's two-to-eight-row K-quant sites, the MTP head's own q/k/v among
+over the counting walk at depth 1 - a two-row verify, the row count the half-x forms serve on every box (a rows8 box
+takes a k4 or k6 site from three rows up): the verify's K-quant sites, the MTP head's own q/k/v among
 them, read the f16 twin, and the rounds the rail drafts hold up to the uncrowned walk's within a fifth - a head fed
 a stale twin drafts garbage and the count collapses while the verify still lands the plain tokens; the plain leg
 runs with every half-x crown of the box's profile removed and the rail off, so the two legs differ in the crowns
@@ -460,7 +461,7 @@ knobs - before its first walk and puts each back at the value its getter read be
   exact walk's to compare; the closed form is `test_mtp_accept_walks.das`'s), the three rates logged, both streams
   decoded in the log; on the device arm the exact walk's passes ending on the device selector and the drawn drafts' none
   (the control);
-- `dflash-26b-capture` (family `gemma4moe`, large tier: gemma-4-26B-A4B Q4_K_M with its DFlash Q8_0 drafter, a drafter
+- `dflash-26b-capture` (family `gemma4moe`, the `gemma4-moe` category's: gemma-4-26B-A4B Q4_K_M with its DFlash Q8_0 drafter, a drafter
   with no selector) - the Metal prefill window hands the drafter the prompt's layer rows on a trunk whose layers close on
   the gemma MoE step: the prompt commit's last row, a sum of magnitudes a captured layer (`dflash_recorded_prompt_sums`),
   is the CPU route's within 5% at every captured layer, the prompt counted as a device prefill; the CPU route's row for a
@@ -470,7 +471,7 @@ knobs - before its first walk and puts each back at the value its getter read be
 - `dflash-26b-cpu` / `dflash-26b-metal` / `dflash-26b-discrete` (family `gemma4moe`, the `gemma4-moe` category) - the same
   trunk's drafted greedy walk is the plain walk's token for token, over one chat turn (a raw prompt leaves the routed trunk
   at near-tie logits): on the CPU arm; on the Metal device arm, whose block rounds run as joint rounds on the batch rail
-  (a gemma-4 trunk takes no single-stream verify seat), the CPU arm over the device's captures accepting the same count
+  (a gemma-4 trunk takes no single-stream verify seat) with no pass held for that seat, the CPU arm over the device's captures accepting the same count
   and no Metal object left alive; on the serving discrete home with the Q8_0 and the Q4_K_M drafter files - all three
   cells of the trunk's block in `test_mtp_gemma_drafter.das` (`test_gemma_drafter_26b_trunk`), the Metal one
   (`metal_drafter_cell`, `_dflash_cells.das`) on its Metal form's served image ahead of the served arms;
@@ -478,12 +479,12 @@ knobs - before its first walk and puts each back at the value its getter read be
   attached block drafter (`attach_block_drafter`): a two-turn greedy chat's replies through `respond` and a greedy
   completion's ids through `generate_drafted` are the plain model's token for token, the chat's turns counted as draft
   passes and device steps and the completion accepting drafts; two streams through the scheduler at three drafts a round
-  ride joint rounds (the scheduler's `mtp_joined_max` 2, a stream alone 1 - the control), each the plain scheduler's
+  ride joint rounds (the scheduler's `mtp_joined_max` 2, a stream alone 1 - the control) with no pass held, each the plain scheduler's
   token for token, the two together accepting what each accepts alone within a fifth; the detach reported; a stream given a stop id emits exactly the ids before that id's first
   occurrence, the stopless stream running past it (the control); then, on the same load, `dflash-27b-sampled-metal`'s
   walks over the E2B's Q8_0 drafter (`sampled_modes_walk`, tag `E2B sampled metal`), the exact walk held by its draws and
-  its first id, not token for token; skips without das_metal;
-- `dflash-27b-discrete` (large tier; the Q8_0, Q4_K_M and NVFP4 drafters over one trunk load) - the device arm on the serving discrete home (the CUDA home under its ask, else Vulkan) over the
+  its first id, not token for token, and no sampled round holding its pass (its rounds are joint); skips without das_metal;
+- `dflash-27b-discrete` (the `qwen35-27b` category's; the Q8_0, Q4_K_M and NVFP4 drafters over one trunk load) - the device arm on the serving discrete home (the CUDA home under its ask, else Vulkan) over the
   resident trunk (`resident_trunk`, an f16 mirror): a counting walk - one with no near tie, the home's rows and its one-row
   step rounding apart - the plain walk's token for token with drafts accepted (a driver-against-itself compare, the
   speculative walk against the plain walk on the same device), the pass counted on the device (the commits logged: a plain
@@ -510,9 +511,10 @@ token-for-token against plain decode on the 64-trunk-layer Qwen3.6-27B-MTP carri
 non-recurrent MTP model, so the only reach of the depth-1 step's shortcut reject (row 0's logits and hidden stand, no
 re-forward): its code fixture runs plain, then again with `set_mtp_force_reject_every(3)` rejecting every third draft, both
 token-for-token against plain decode, the forced run's reject count asserted at a third of its drafts or more (the fixture's
-own reject count rides the kernels' summation order and has read zero). Both are large-tier (`DASLLAMA_PARITY_FULL=1`); the
-invariance pair is `_mtp_cpu_cells.das`'s, and the hyper-connection Qwen3.8-Flash-Next's arm runs on its block's head-pinned
-CPU form (`mtp_flashnext_invariance_cell`, `test_gpu_resident_hc.das`).
+own reject count rides the kernels' summation order and has read zero). The 27B-MTP carrier is the `qwen35-27b` category's and
+the GLM-4.5-Air carrier the `glm45-air` category's: each runs only under a run that names its category
+(`run.das --category`), `DASLLAMA_PARITY_FULL=1` alone opening neither; the invariance pair is `_mtp_cpu_cells.das`'s,
+and the hyper-connection Qwen3.8-Flash-Next's arm runs on its block's head-pinned CPU form (`mtp_flashnext_invariance_cell`, `test_gpu_resident_hc.das`).
 The E2B's DFlash2 cells off the Metal home run in `test_gpu_resident_gemma4_e2b.das`'s block (its entry below): the
 planes-trimmed refusal, the CPU-arm lossless and sampled walks, and the discrete home's legs. A sampled walk's exact arm
 holds its draws and its first id and logs the ids it shares with the plain walk, both decoded: a sampled speculative walk
@@ -1239,12 +1241,19 @@ pair of two activation classes (`test_vulkan_routed_two_forms`: a q8 gate fed Q8
 image, a k6 down, on the decode GEMV arm and the batch arm, the up stacks fed the gate's image missing the rows as the control),
 and the heat pool under gpt-oss's form (`test_vulkan_heat_mx4_form`: mx4 stacks streamed, two experts pinned, a top-k of three
 whose two hits run on the async chain under the biased clamped swiglu with their experts named, against the engine's scalar
-dots, the plain reference missing the hit rows as the control).
+dots, the plain reference missing the hit rows as the control). `test_vulkan_heat_mx4_form` is the Vulkan home's: its streamed
+stacks draw that home's pinned memory, so it skips where the run armed the CUDA home (`vulkan_home_skipped`,
+`_vk_kq_fixtures.das`); every other cell runs under either home.
 `test_vulkan_tier.das` - model-free (a Vulkan device, else skips): first the tier's shared one-shot command, held before anything
 engages the prefill batch tier and after a whole-model drop; then the per-op tier's expert, dense, deltanet and attention
 chains against CPU references; among them `test_vulkan_deltanet_two_forms` - a q8 qkv plane fed Q8_0 beside a k4 z plane fed
 Q8_K off the call's second image, on the window chain (70 rows) and the decode step (one row), against the CPU chain over each
-plane's own image, the z plane fed the qkv's Q8_0 image missing the rows as the control.
+plane's own image, the z plane fed the qkv's Q8_0 image missing the rows as the control. Seven cells are the Vulkan home's
+and skip where the run armed the CUDA home (`vulkan_home_skipped`, `_vk_kq_fixtures.das`), each needing a seat only that
+home installs: `test_vulkan_moe_ffn_streamed`, `test_vulkan_moe_heat_cache` and `test_vulkan_dense_gemm` (its stream-mirror
+arm) the streamed stacks' pinned memory, `test_vulkan_deltanet_step` the deltanet state flush, and
+`test_vulkan_one_shot_command`, `test_vulkan_drop_model` and `test_vulkan_arena_slabs` the whole-model drop (the first two
+the VRAM report too); the other cells run under either home.
 `test_vulkan_shared_device.das` - model-free (a Vulkan device, else skips): one device a process
 (`../ARCHITECTURE_GPU_VULKAN_RESIDENCY.md#vk-shared-device`) - a worker thread's context arms the tier on the device this
 context made, holds a reference while it lives (the holder's count one up) and gives it back at its shutdown, sees the
@@ -1640,7 +1649,8 @@ device-side f16 gather, the streamed-group slot hand-off, the streamed split's h
 per-expert chain (one expert, and two experts through the ring - each its own copy and submit;
 the head's routing puts one slot a region, since the by-row combine adds a region's rows onto
 their positions at once), and the shared expert's call shape - one region over every position,
-the identity slot map at unit weight.
+the identity slot map at unit weight. The split's head is the Vulkan home's - it reads a streamed stack - and skips where the run
+armed the CUDA home (`vulkan_home_skipped`).
 `test_vulkan_kernels.das`, `test_vulkan_kernels_gemm.das` (the batch and cm2 / KHR tile cells,
 the f16 GEMM cells and the tile-pick cell) and `test_vulkan_kernels_attn.das` (the decode, prefill
 and flash attention cells and `test_vkd_kv16_readers`) - one census over three files, every other
@@ -1651,7 +1661,8 @@ each refused by its own text, an alternate and a twin that repeat their primary'
 ladders' refusal cell `test_vkd_fa_stamp_refusals` need only the dasVulkan module): the
 per-class CPU-oracle units of the Vulkan kernel census (`_vkd_oracles.das` runs the class methods on the CPU as the
 oracle; `_vkd_toy.das` is the `[vk_dispatch]` bring-up fixture; `_vk_kq_fixtures.das` holds the
-synthetic K-quant expert stacks in the tier's device layout for `test_vulkan_tier` and `test_vulkan_moe_cm2`,
+synthetic K-quant expert stacks in the tier's device layout for `test_vulkan_tier` and `test_vulkan_moe_cm2`, and
+`vulkan_home_skipped`, the skip of the cells of `test_vulkan_tier`, `test_vulkan_dec_tail` and `test_vulkan_moe_cm2` that need the Vulkan home's seats,
 and `../harness/_vk_probe_fixture.das` re-exports it for the Vulkan probes with the word-hash quant
 bytes, the packed f16-pair scale word and the device-timestamp scaffold around a recorded command). The per-format tile cells
 (`test_vkd_<fmt>_cm2_batch`, one per `kq_sb` format; q8's cm2 tiles ride their own fmt-0 cells
@@ -4075,6 +4086,9 @@ run as a child over fixture files written under the test's temp dir (its `--howt
 defect, each red on its own finding, and a clean one green. `test_ncol_rr_gate`: the N-column row-group check over its
 `--ncol-rr <kernels> <home>...` rail - two stamp files whose `override RR` is the kernel file's `KQ_N_RR` green, a stamp of
 another RR and a stamp file with no `override RR` each one finding, a kernel file with no `KQ_N_RR` a finding.
+`test_pso_release_gate`: the Metal pipeline-release check over its `--pso-release <file>...` rail - a source whose pipeline
+globals are each named in a release call green (a call across two lines, a line declaring two), a global whose only release
+sits in a comment one finding, the first of two a line declares one finding.
 `test_load_once_gate`: the load-once check of this folder's `REVIEW.das` over its `--load-once <file>...` rail, the files
 read as one llm area, `--loaders <name>...` the loader list in `LOADERS`' place (the stale-loader check over it) and
 `--area-run <run.das>` the runner whose `area_tests` lists the area's files - a block alone, a second load under `own_load`
@@ -4186,7 +4200,8 @@ window server (it opens the example's window for about a minute and plays the En
 (`test_nmt_exact_lane`) on each `f32` form, the q8 lane's (`test_nmt_q8_lane`) on each `q8` form and its control on
 `q8_cls_zeroed`, the device seat's (`test_nmt_device`) on each `device` form, the facade's two student cells on ru-en's
 `image` and `image_f32` forms - with en-ru's block called from ru-en's device form (after ru-en's block where that form
-did not run), and every compare between two forms of a file made after the blocks on the ids the cells kept;
+did not run), every compare between two forms of a file made after the blocks on the ids the cells kept, and no Metal
+object left once the seat and the decode and prefill drivers are down;
 `test_nmt_exact_students` holds the blocks of en-ru base, ru-en tiny and en-de base-memory, the exact lane's cell on
 each; `test_nmt_chat_translator` and `test_nmt_chat_thinking_off` each hold their chat decoder's block (`image`), under
 the decoder's family tag (`qwen3`, `qwen35`);
@@ -4212,7 +4227,8 @@ shutdown between (the weight-reuse key's model swap), both sides logged; the con
 en-ru's where it stands attached, ru-en's after the swap back - every
 line then differing; on the Metal seat a scratch take past a 512-byte stand-in for the device's largest buffer
 (`set_metal_take_max_probe_`) declining `device` and translating on the CPU; a source past `NMT_DEVICE_SRC_CAP` tokens
-declining `length`; on ru-en's `f32` form the exact lane declining `quant_mode` and
+declining `length`; the seat shut down and the next sentence served on the device again (the attach compiles its
+pipelines anew); on ru-en's `f32` form the exact lane declining `quant_mode` and
 translating on the CPU. The loader's refusals over synthetic files written to the test's temp directory
 (`test_nmt_loader_refusals`, `test_nmt_spm_file_refusals`): a Marian student of one encoder and one decoder layer at d 32, each
 fixture differing from a well-formed one (which stages - the control) in one fact - the version word, the blobs past the file's
