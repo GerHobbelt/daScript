@@ -26,6 +26,8 @@ struct LensWords {
     uniform_note : string   //! what the @uniform refusal points the author at
     args_many : string      //! the refusal of a second args member
     args_word : string      //! the args member's name in its own refusals
+    kargs : string = "push_constant"   //! the annotation the home's emitter reads the args member under
+    kargs_bind : bool = false          //! the args member takes the binding past the class's highest
 }
 
 //! one @ssbo member: its name, binding and declared @role
@@ -121,6 +123,26 @@ def private lens_push_member(field : FieldDeclaration; var s : LensScan; w : Len
     return true
 }
 
+//! a fixed array's extent where it is one integer literal, bare or under `int(...)` / `uint(...)` - what a template constant
+//! leaves in `T[int(CONST)]`; -1 for any other expression
+def private lens_literal_extent(e : ExpressionPtr) : int {
+    return (e as ExprConstInt).value if (e is ExprConstInt)
+    return int((e as ExprConstUInt).value) if (e is ExprConstUInt)
+    if (e is ExprCall) {
+        let c = e as ExprCall
+        return lens_literal_extent(c.arguments[0]) if ((c.name == "int" || c.name == "uint") && length(c.arguments) == 1)
+    }
+    return -1
+}
+
+//! a @workgroup member's bytes. The lens reads a class ahead of inference, where a fixed array whose extent is an
+//! expression has no size yet: an extent `lens_literal_extent` reads counts, any other expression counts as no bytes
+def private lens_wg_bytes(t : TypeDeclPtr) : int {
+    return t.sizeOf if (t.baseType != Type.tFixedArray)
+    let n = t.fixedDim > 0 || t.fixedDimExpr == null ? t.fixedDim : lens_literal_extent(t.fixedDimExpr)
+    return n > 0 ? n * lens_wg_bytes(t.firstType) : 0
+}
+
 //! the member walk: the @ssbo members with their bindings and roles, the args member, the @workgroup footprint; false with
 //! `errors` set at the first refusal
 def private lens_members(st : StructurePtr; var s : LensScan; w : LensWords; var errors : das_string) : bool {
@@ -131,7 +153,7 @@ def private lens_members(st : StructurePtr; var s : LensScan; w : LensWords; var
         for (annDecl in field.annotation) {
             if (annDecl.name == "ssbo") {
                 is_ssbo = true
-            } elif (annDecl.name == "push_constant") {
+            } elif (annDecl.name == w.kargs) {
                 is_push = true
             } elif (annDecl.name == "workgroup") {
                 is_wg = true
@@ -141,7 +163,7 @@ def private lens_members(st : StructurePtr; var s : LensScan; w : LensWords; var
             }
         }
         if (is_wg) {
-            s.wg_bytes += field._type.sizeOf
+            s.wg_bytes += lens_wg_bytes(field._type)
             continue
         }
         if (is_push) {
@@ -174,7 +196,7 @@ def lens_scan(var st : StructurePtr; args : AnnotationArgumentList; w : LensWord
     var s <- lens_args(args, w, fam_count, seen_ord, errors)
     return <- s if (!s.ok)
     s.ok = false
-    kargs_as(st, "push_constant")
+    kargs_as(st, w.kargs, w.kargs_bind)
     return <- s if (!lens_members(st, s, w, errors))
     var covered : table<int>
     for (bf in s.bufs) {
@@ -306,6 +328,22 @@ def lens_params(var fn : Function?; at : LineInfo; args : AnnotationArgumentList
     return true
 }
 
+//! the rail's ensure `rail_ensure_<base>(rl)`: the stamp's `ensure_<base>()` picked by the rail's type, for a body generic over the rail
+def private lens_rail_ensure(at : LineInfo; s : LensScan; w : LensWords; rail : string; var errors : das_string) : bool {
+    var fn = new Function(at = at, atDecl = at, name := "rail_ensure_{s.base}", flags = FunctionFlags.generated, result = new TypeDecl(at = at, baseType = Type.tBool))
+    var rl = new Variable(at = at, name := "rl", _type = mk_alias_t(at, rail, true))
+    rl.flags.marked_used = true
+    fn.arguments |> emplace_new <| rl
+    var body <- array<ExpressionPtr>(new ExprReturn(at = at, subexpr = new ExprCall(at = at, name := "ensure_{s.base}")))
+    fn.body = make_expression_block(body)
+    fn.body |> force_at(at)
+    if (!(compiling_module() |> add_function(fn))) {
+        errors := "{w.lens} {s.base}: failed to add rail_ensure_{s.base}"
+        return false
+    }
+    return true
+}
+
 //! the rail stamp overload `enc_<base>(rl, roles, pc, <params>)` over `body`: `rl` the home's `rail` (`rail_const` read-only), `roles` a `TowerBuf` a binding, `pc` where args exist
 def lens_rail_overload(at : LineInfo; args : AnnotationArgumentList; s : LensScan; w : LensWords; rail : string; rail_const : bool;
                        var body : array<ExpressionPtr>; var errors : das_string) : bool {
@@ -326,5 +364,5 @@ def lens_rail_overload(at : LineInfo; args : AnnotationArgumentList; s : LensSca
         errors := "{w.lens} {s.base}: failed to add the rail enc_{s.base}"
         return false
     }
-    return true
+    return lens_rail_ensure(at, s, w, rail, errors)
 }
