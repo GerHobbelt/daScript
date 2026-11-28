@@ -379,26 +379,29 @@ class public CollectExternVisitor : AstVisitor {
     }
 
     def register_new_from_annotation(name : DllName; ann : TypeAnnotation?) {
+        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
+        if (global_var == null) return
         let ann_ptr = get_annotation(ann)
         var call_args = array<LLVMValueRef>(ann_ptr)
         let fn_ptr = LLVMBuildCall2(builder, c_get_jit_new_type, c_get_jit_new, call_args, "")
-        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
         LLVMBuildStore(builder, fn_ptr, global_var)
     }
 
     def register_delete_from_annotation(name : DllName; ann : TypeAnnotation?) {
+        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
+        if (global_var == null) return
         let ann_ptr = get_annotation(ann)
         var call_args = array<LLVMValueRef>(ann_ptr)
         let fn_ptr = LLVMBuildCall2(builder, c_get_jit_delete_type, c_get_jit_delete, call_args, "")
-        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
         LLVMBuildStore(builder, fn_ptr, global_var)
     }
 
     def register_clone_from_annotation(name : DllName; ann : TypeAnnotation?) {
+        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
+        if (global_var == null) return
         let ann_ptr = get_annotation(ann)
         var call_args = array<LLVMValueRef>(ann_ptr)
         let fn_ptr = LLVMBuildCall2(builder, c_get_jit_clone_type, c_get_jit_clone, call_args, "")
-        let global_var = LLVMGetNamedGlobal(g_mod, name.glob())
         LLVMBuildStore(builder, fn_ptr, global_var)
     }
 
@@ -537,11 +540,13 @@ class public CollectExternVisitor : AstVisitor {
             }
             return
         }
+        let tab_method = LLVMGetNamedGlobal(g_mod, DllName(FN_JIT_TABLE_AT(typ)).glob())
+        if (tab_method == null) {
+            return
+        }
         let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
         var call_args = array<LLVMValueRef>(types.ConstI32(uint64(typ)), null_ptr, null_ptr)
         let tab_ptr = LLVMBuildCall2(builder, reg_extern_tab_type, tab_at_accessor, call_args, "")
-
-        let tab_method = LLVMGetNamedGlobal(g_mod, DllName(FN_JIT_TABLE_AT(typ)).glob())
         LLVMBuildStore(builder, tab_ptr, tab_method)
     }
 
@@ -563,11 +568,13 @@ class public CollectExternVisitor : AstVisitor {
 
     def add_table_erase_call(index_t : TypeDeclPtr) {
         let typ = table_key_storage_base_type(index_t.firstType)
+        let tab_method = LLVMGetNamedGlobal(g_mod, DllName(FN_JIT_TABLE_ERASE(typ)).glob())
+        if (tab_method == null) {
+            return
+        }
         let null_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
         var call_args = array<LLVMValueRef>(types.ConstI32(uint64(typ)), null_ptr, null_ptr)
         let tab_ptr = LLVMBuildCall2(builder, reg_extern_tab_type, tab_erase_accessor, call_args, "")
-
-        let tab_method = LLVMGetNamedGlobal(g_mod, DllName(FN_JIT_TABLE_ERASE(typ)).glob())
         LLVMBuildStore(builder, tab_ptr, tab_method)
     }
 

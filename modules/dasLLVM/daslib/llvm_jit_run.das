@@ -38,7 +38,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x292d7f23baca9921ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x483c90b30b746eadul
 
 [arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
@@ -632,7 +632,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
     phase_tm = ref_time_ticks()
     // phase B - per-job walls logged by the pool under log_compile_time; all partitions cached -> zero jobs, skip the pool (and the LLVM symbol resolution) outright
     if (main_ok && !empty(g_split_parts)) {
-        let llvm_lib = __dasbind_get_library("LLVM.dll")
+        let llvm_lib = __dasbind_get_library("llvm")
         if (llvm_lib == null) {
             reset_jit_globals_after_failure()
             panic("LLVM JIT: split emit - can't resolve the LLVM library handle")
@@ -699,10 +699,8 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         let lto_triple = triple_owned ? LLVMGetDefaultTargetTriple() : (empty(target_triple) ? host_triple : target_triple)
         let machine = default_target_cpu_features(jit_target, use_host_cpu)
         for (p, i in g_split_parts, count()) {
-            LLVMSetTarget(p.mod, lto_triple)   // lld's LTO backend reads the MODULE triple (normal emission gets it from the TargetMachine)
-            stamp_target_attrs(p.mod, machine.cpu, machine.features)
             let bc = split_part_bitcode_path(p.obj)
-            if (LLVMWriteBitcodeToFile(p.mod, bc) != 0) {
+            if (!write_lto_bitcode(p.mod, lto_triple, machine, bc)) {
                 reset_jit_globals_after_failure()
                 panic("LLVM JIT: LTO probe - can't write bitcode {bc}")
             }
@@ -860,7 +858,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         jit_flags.emit_prologue = emit_prologue
         jit_flags.need_di = debug_info
         jit_flags.dll_cache = use_dll && !(gen_lib || gen_wasm)
-        jit_flags.direct_builtins = lib_static && !gen_lib
+        jit_flags.direct_builtins = (lib_static || emit_aot_object) && !gen_lib
         let jit_mode = emit_aot_object ? LlvmJitMode.LLVM_AOT : (gen_exe ? LlvmJitMode.EXE : LlvmJitMode.JIT)
 
         let attrs = new Attributes(g_ctx)
@@ -1031,6 +1029,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             phase_tm = ref_time_ticks()
             if (compile_only) {
                 to_log(LOG_INFO, "LLVM JIT: compile-only - module built, optimized and verified; no artifact written, nothing installed\n")
+            } elif (emit_aot_object && g_env_jit.jit_aot_lto) {
+                emit_failed ||= !emit_object_bitcode(jit_target, g_mod, output_path, use_host_cpu)
             } elif (emit_aot_object) {
                 emit_failed ||= !emit_object_only(jit_target, g_mod, output_path, use_host_cpu)
             } elif (gen_lib) {

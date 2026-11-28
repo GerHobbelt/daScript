@@ -315,7 +315,8 @@ def private get_or_create_table_fn(llvm_module : LLVMOpaqueModule?; types : Prim
     return tab_fun
 }
 
-def public get_table_at(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?; t : Type; var types : PrimitiveTypes?) {
+def public get_table_at(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?;
+                        t : Type; var types : PrimitiveTypes?; link_name : string = "") {
     assume fn_ptr = get_jit_table_at(unsafe(reinterpret<int>(t)))
     // int32_t jit_table_at ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context )
     assume at_type = LLVMFunctionType(types.t_int32,   // int32_t result
@@ -326,13 +327,21 @@ def public get_table_at(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaque
         types.LLVMVoidPtrType(),                          // at
     ))
     let fn_name = DllName(FN_JIT_TABLE_AT(t))
+    if (!empty(link_name)) {
+        var direct = LLVMGetNamedFunction(llvm_module, link_name)
+        if (direct == null) {
+            direct = LLVMAddFunctionWithType(llvm_module, link_name, at_type)
+        }
+        return (direct, at_type)
+    }
     var tab_fun : LLVMOpaqueValue? = get_or_create_table_fn(llvm_module, types, fn_name, at_type, fn_ptr)
     assert(tab_fun != null)
     tab_fun = LLVMBuildLoad2(g_builder, LLVMPointerType(at_type, 0u), tab_fun, "func_at")
     return (tab_fun, at_type)
 }
 
-def public get_table_find(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?; t : Type; var types : PrimitiveTypes?) {
+def public get_table_find(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?;
+                          t : Type; var types : PrimitiveTypes?; link_name : string = "") {
     assume fn_ptr = get_jit_table_find(unsafe(reinterpret<int>(t)))
     // int32_t jit_table_find ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context )
     let find_type = LLVMFunctionType(types.t_int32,   // int32_t result
@@ -342,13 +351,23 @@ def public get_table_find(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaq
             types.LLVMVoidPtrType()                 // context
             ))
     let fn_name = DllName(FN_JIT_TABLE_FIND(t))
+    if (!empty(link_name)) {
+        var direct = LLVMGetNamedFunction(llvm_module, link_name)
+        if (direct == null) {
+            direct = LLVMAddFunctionWithType(llvm_module, link_name, find_type)
+        }
+        return (direct, find_type)
+    }
     var tab_fun : LLVMOpaqueValue? = get_or_create_table_fn(llvm_module, types, fn_name, find_type, fn_ptr)
     assert(tab_fun != null)
     tab_fun = LLVMBuildLoad2(g_builder, LLVMPointerType(find_type, 0u), tab_fun, "func_find")
     return (tab_fun, find_type)
 }
 
-def public get_string_table_at_with_hash(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?; var types : PrimitiveTypes?) {
+def public get_string_table_at_with_hash(g_builder : LLVMOpaqueBuilder?;
+                                         llvm_module : LLVMOpaqueModule?;
+                                         var types : PrimitiveTypes?;
+                                         link_name : string = "") {
     assume fn_ptr = get_jit_string_table_at_with_hash()
     // int32_t jit_string_table_at_with_hash ( Table * tab, char * key, uint64_t hfn, int32_t valueTypeSize, Context * context, LineInfoArg * at )
     assume at_type = LLVMFunctionType(types.t_int32,   // int32_t result
@@ -360,13 +379,23 @@ def public get_string_table_at_with_hash(g_builder : LLVMOpaqueBuilder?; llvm_mo
         types.LLVMVoidPtrType(),                          // at
     ))
     let fn_name = DllName(FN_JIT_STRING_TABLE_AT_WITH_HASH())
+    if (!empty(link_name)) {
+        var direct = LLVMGetNamedFunction(llvm_module, link_name)
+        if (direct == null) {
+            direct = LLVMAddFunctionWithType(llvm_module, link_name, at_type)
+        }
+        return (direct, at_type)
+    }
     var tab_fun : LLVMOpaqueValue? = get_or_create_table_fn(llvm_module, types, fn_name, at_type, fn_ptr)
     assert(tab_fun != null)
     tab_fun = LLVMBuildLoad2(g_builder, LLVMPointerType(at_type, 0u), tab_fun, "func_at_wh")
     return (tab_fun, at_type)
 }
 
-def public get_string_table_at_after_packed_miss(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?; var types : PrimitiveTypes?) {
+def public get_string_table_at_after_packed_miss(g_builder : LLVMOpaqueBuilder?;
+                                                 llvm_module : LLVMOpaqueModule?;
+                                                 var types : PrimitiveTypes?;
+                                                 link_name : string = "") {
     assume fn_ptr = get_jit_string_table_at_after_packed_miss()
     // int32_t jit_string_table_at_after_packed_miss ( Table*, char* key, uint64_t hfn, int32_t valueTypeSize, Context*, LineInfoArg* )
     assume at_type = LLVMFunctionType(types.t_int32,
@@ -378,6 +407,13 @@ def public get_string_table_at_after_packed_miss(g_builder : LLVMOpaqueBuilder?;
         types.LLVMVoidPtrType(),                          // at
     ))
     let fn_name = DllName(FN_JIT_STRING_TABLE_AT_AFTER_PACKED_MISS())
+    if (!empty(link_name)) {
+        var direct = LLVMGetNamedFunction(llvm_module, link_name)
+        if (direct == null) {
+            direct = LLVMAddFunctionWithType(llvm_module, link_name, at_type)
+        }
+        return (direct, at_type)
+    }
     var tab_fun : LLVMOpaqueValue? = get_or_create_table_fn(llvm_module, types, fn_name, at_type, fn_ptr)
     assert(tab_fun != null)
     tab_fun = LLVMBuildLoad2(g_builder, LLVMPointerType(at_type, 0u), tab_fun, "func_at_apm")
@@ -392,7 +428,8 @@ def public table_header_llvm_type(var _types : PrimitiveTypes?) : LLVMOpaqueType
     return jit_struct_type(type<tuple<data : void?; size : int64; capacity : int64; magic : int; lock : int; flags : int; padAfterFlags : int; keys : void?; hashes : void?; tombstones : int64>>)
 }
 
-def public get_table_erase(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?; t : Type; var types : PrimitiveTypes?) {
+def public get_table_erase(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpaqueModule?;
+                           t : Type; var types : PrimitiveTypes?; link_name : string = "") {
     let fn_name = DllName(FN_JIT_TABLE_ERASE(t))
     assume fn_ptr = get_jit_table_erase(unsafe(reinterpret<int>(t)))
     // bool jit_table_erase ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context, LineInfoArg * at )
@@ -403,6 +440,13 @@ def public get_table_erase(g_builder : LLVMOpaqueBuilder?; llvm_module : LLVMOpa
             types.LLVMVoidPtrType(),                          // context
             types.LLVMVoidPtrType()                           // at
             ))
+    if (!empty(link_name)) {
+        var direct = LLVMGetNamedFunction(llvm_module, link_name)
+        if (direct == null) {
+            direct = LLVMAddFunctionWithType(llvm_module, link_name, erase_type)
+        }
+        return (direct, erase_type)
+    }
     var tab_fun : LLVMOpaqueValue? = get_or_create_table_fn(llvm_module, types, fn_name, erase_type, fn_ptr)
     assert(tab_fun != null)
     tab_fun = LLVMBuildLoad2(g_builder, LLVMPointerType(erase_type, 0u), tab_fun, "func_erase")
@@ -1071,13 +1115,51 @@ def public emit_object_only(target : JitTarget; mod : LLVMOpaqueModule?; out_pat
     return ok
 }
 
+//! emit_object_only for a host whose link runs LTO: the .o holds the
+//! module's IR, with the triple, layout and cpu attributes the target
+//! machine would have used
+def public emit_object_bitcode(target : JitTarget; mod : LLVMOpaqueModule?; out_path : string;
+                               use_host_cpu : bool = false) : bool {
+    with_default_target_machine(target, 3u, use_host_cpu) $(targetMachine : LLVMTargetMachineRef) {
+        let dl = LLVMCreateTargetDataLayout(targetMachine)
+        LLVMSetModuleDataLayout(mod, dl)
+        LLVMDisposeTargetData(dl)
+    }
+    let mod_triple = LLVMGetDefaultTargetTriple()
+    var file = artifact_path(out_path, JitArtifact.object)
+    if (get_platform_name() == "windows") {
+        file = "{out_path}.obj"
+    }
+    let machine = default_target_cpu_features(target, use_host_cpu)
+    let ok = write_lto_bitcode(mod, mod_triple, machine, file)
+    LLVMDisposeMessage(mod_triple)
+    if (!ok) {
+        to_log(LOG_ERROR, "emit_object_bitcode: LLVMWriteBitcodeToFile failed for {file}\n")
+    }
+    return ok
+}
+
+//! writes `mod` as bitcode for an LTO link: lld's LTO backend reads
+//! the module's triple and the functions' target attributes, which
+//! normal emission takes from the target machine
+def public write_lto_bitcode(mod : LLVMOpaqueModule?; triple : string;
+                             machine : tuple<cpu : string; features : string>;
+                             file : string) : bool {
+    LLVMSetTarget(mod, triple)
+    stamp_target_attrs(mod, machine.cpu, machine.features)
+    return LLVMWriteBitcodeToFile(mod, file) == 0
+}
+
 [arch(at="../ARCHITECTURE_EXE.md#split-exe-lto")]
 //! the LTO link's flags at the run's opt level: regular LTO (one merged module, its optimization serial - the bitcode carries no summary, so a ThinLTO job count would be inert)
 def public lto_linker_args(opt_level : uint) : string {
-    let msvc_lld = get_platform_name() == "windows" && empty(host_jit_triple())
+    let native = empty(host_jit_triple())
+    let msvc_lld = get_platform_name() == "windows" && native
+    let apple_ld = get_platform_name() == "darwin" && native   // ld64 has no -plugin-opt
     let level = int(opt_level)   // a uint interpolates as hex
     let threshold = int(LLVM_INLINE_THRESHOLD)
     return (msvc_lld ? "/opt:lldlto={level} /mllvm:-inline-threshold={threshold}"
+        : apple_ld ? "-flto -O{level} -Wl,-mllvm,-inline-threshold={threshold}"
         : "-flto -O{level} -Wl,-plugin-opt=-inline-threshold={threshold}")
 }
 

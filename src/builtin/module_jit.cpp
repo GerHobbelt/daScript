@@ -56,14 +56,35 @@
 #endif
 
 namespace das {
+    // L<length><enum name><value>E is a template argument literal, not an internal name
+    static bool isEnumLiteral ( const char * c ) {
+        char * nameAt = nullptr;
+        size_t len = strtoul(c, &nameAt, 10);
+        if ( strnlen(nameAt, len) < len ) return false;
+        const char * v = nameAt + len;
+        if ( *v=='n' ) ++v;
+        const char * digits = v;
+        while ( *v>='0' && *v<='9' ) ++v;
+        return v!=digits && *v=='E';
+    }
+
     // Itanium marks an internal-linkage name with L<length>, an anonymous namespace with _GLOBAL__N
     bool is_linkable_symbol ( const char * name ) {
         if ( strstr(name, "_GLOBAL__N") ) return false;
         for ( const char * c = name; c[0] && c[1]; ++c ) {
-            if ( c[0]=='L' && c[1]>='0' && c[1]<='9' ) return false;
+            if ( c[0]=='L' && c[1]>='0' && c[1]<='9' && !isEnumLiteral(c+1) ) return false;
         }
         return true;
     }
+
+    static const char * linkable_or_null ( const char * name ) {
+        return name && is_linkable_symbol(name) ? name : nullptr;
+    }
+    const char * das_get_jit_new_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetNew().linkName); }
+    const char * das_get_jit_delete_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetDelete().linkName); }
+    const char * das_get_jit_clone_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetClone().linkName); }
+    const char * das_get_jit_each_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetEach().linkName); }
+    const char * das_get_jit_at_link_name ( TypeAnnotation * ann, int32_t indexType ) { return linkable_or_null(ann->jitGetAt(Type(indexType)).linkName); }
 
     // forward declarations from module_builtin_fio.cpp
     void * register_dynamic_module(const char *, const char *, int, Context *, LineInfoArg *);
@@ -786,6 +807,16 @@ namespace das {
                 SideEffects::none, "das_get_jit_string_table_at_with_hash");
             addExternInline<DAS_BIND_FUN(das_get_jit_string_table_at_after_packed_miss)>(*this, lib, "get_jit_string_table_at_after_packed_miss",
                 SideEffects::none, "das_get_jit_string_table_at_after_packed_miss");
+            addExternInline<DAS_BIND_FUN(das_get_jit_table_at_link_name)>(*this, lib, "get_jit_table_at_link_name",
+                SideEffects::none, "das_get_jit_table_at_link_name");
+            addExternInline<DAS_BIND_FUN(das_get_jit_table_erase_link_name)>(*this, lib, "get_jit_table_erase_link_name",
+                SideEffects::none, "das_get_jit_table_erase_link_name");
+            addExternInline<DAS_BIND_FUN(das_get_jit_table_find_link_name)>(*this, lib, "get_jit_table_find_link_name",
+                SideEffects::none, "das_get_jit_table_find_link_name");
+            addExternInline<DAS_BIND_FUN(das_get_jit_string_table_at_with_hash_link_name)>(*this, lib, "get_jit_string_table_at_with_hash_link_name",
+                SideEffects::none, "das_get_jit_string_table_at_with_hash_link_name");
+            addExternInline<DAS_BIND_FUN(das_get_jit_string_table_at_after_packed_miss_link_name)>(*this, lib, "get_jit_string_table_at_after_packed_miss_link_name",
+                SideEffects::none, "das_get_jit_string_table_at_after_packed_miss_link_name");
             addExternInline<DAS_BIND_FUN(das_get_global_variable_offset)>(*this, lib, "get_global_variable_offset",
                 SideEffects::none, "das_get_global_variable_offset");
             addExternInline<DAS_BIND_FUN(das_get_global_variable_mnh)>(*this, lib, "get_global_variable_mnh",
@@ -836,6 +867,16 @@ namespace das {
                 SideEffects::none, "das_get_jit_each")->args({"ann"});
             addExternInline<DAS_BIND_FUN(das_get_jit_at)>(*this, lib, "get_jit_at",
                 SideEffects::none, "das_get_jit_at")->args({"ann","indexType"});
+            addExternInline<DAS_BIND_FUN(das_get_jit_new_link_name)>(*this, lib, "get_jit_new_link_name",
+                SideEffects::none, "das_get_jit_new_link_name")->args({"ann"});
+            addExternInline<DAS_BIND_FUN(das_get_jit_delete_link_name)>(*this, lib, "get_jit_delete_link_name",
+                SideEffects::none, "das_get_jit_delete_link_name")->args({"ann"});
+            addExternInline<DAS_BIND_FUN(das_get_jit_clone_link_name)>(*this, lib, "get_jit_clone_link_name",
+                SideEffects::none, "das_get_jit_clone_link_name")->args({"ann"});
+            addExternInline<DAS_BIND_FUN(das_get_jit_each_link_name)>(*this, lib, "get_jit_each_link_name",
+                SideEffects::none, "das_get_jit_each_link_name")->args({"ann"});
+            addExternInline<DAS_BIND_FUN(das_get_jit_at_link_name)>(*this, lib, "get_jit_at_link_name",
+                SideEffects::none, "das_get_jit_at_link_name")->args({"ann","indexType"});
             addExternInline<DAS_BIND_FUN(das_get_jit_debug_enter)>(*this, lib,  "get_jit_debug_enter",
                 SideEffects::none, "das_get_jit_debug_enter");
             addExternInline<DAS_BIND_FUN(das_get_jit_debug_exit)>(*this, lib,  "get_jit_debug_exit",

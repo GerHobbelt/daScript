@@ -911,6 +911,10 @@ extern "C" {
         JIT_TABLE_FUNCTION(&jit_table_at);
     }
 
+    const char * das_get_jit_table_at_link_name ( int32_t baseType, Context * context, LineInfoArg * at ) {
+        JIT_TABLE_FUNCTION_EX(&jit_table_at, get_builtin_link_name);
+    }
+
     template <typename KeyType>
     bool jit_table_erase ( Table * tab, KeyType key, int32_t valueTypeSize, Context * context, LineInfoArg * at ) {
         if ( tab->isLocked() ) context->throw_error_at(at, "can't erase from locked table");
@@ -921,6 +925,10 @@ extern "C" {
 
     void * das_get_jit_table_erase ( int32_t baseType, Context * context, LineInfoArg * at ) {
         JIT_TABLE_FUNCTION(&jit_table_erase);
+    }
+
+    const char * das_get_jit_table_erase_link_name ( int32_t baseType, Context * context, LineInfoArg * at ) {
+        JIT_TABLE_FUNCTION_EX(&jit_table_erase, get_builtin_link_name);
     }
 
     template <typename KeyType>
@@ -938,6 +946,10 @@ extern "C" {
         JIT_TABLE_FUNCTION(&jit_table_find);
     }
 
+    const char * das_get_jit_table_find_link_name ( int32_t baseType, Context * context, LineInfoArg * at ) {
+        JIT_TABLE_FUNCTION_EX(&jit_table_find, get_builtin_link_name);
+    }
+
     // String-key at that takes a precomputed hash, so the JIT emits the hash inline (foldable to an
     // immediate for a constant key) instead of recomputing it in C++. String-only — no per-baseType
     // matrix; the grow fallback for the inline large-string at (string find is fully inline).
@@ -953,6 +965,10 @@ extern "C" {
         return (void*)&jit_string_table_at_with_hash;
     }
 
+    const char * das_get_jit_string_table_at_with_hash_link_name ( ) {
+        return linker_name_of<&jit_string_table_at_with_hash>();
+    }
+
     // Insert after the JIT's inline packed find already proved the key absent from a packed
     // table — skips the C++ packed dedup. See TableHash::reserveAfterPackedMiss (which checks
     // the lock itself). String form takes the JIT-computed hash; the non-string template
@@ -966,6 +982,10 @@ extern "C" {
 
     void * das_get_jit_string_table_at_after_packed_miss ( ) {
         return (void*)&jit_string_table_at_after_packed_miss;
+    }
+
+    const char * das_get_jit_string_table_at_after_packed_miss_link_name ( ) {
+        return linker_name_of<&jit_string_table_at_after_packed_miss>();
     }
 
     extern "C" {
@@ -991,19 +1011,19 @@ extern "C" {
             return das_get_jit_string_table_at_after_packed_miss();
         }
         DAS_API void * das_get_jit_new ( TypeAnnotation *annotation ) {
-            return annotation->jitGetNew();
+            return annotation->jitGetNew().address;
         }
         DAS_API void * das_get_jit_delete ( TypeAnnotation *annotation ) {
-            return annotation->jitGetDelete();
+            return annotation->jitGetDelete().address;
         }
         DAS_API void * das_get_jit_clone ( TypeAnnotation *annotation ) {
-            return annotation->jitGetClone();
+            return annotation->jitGetClone().address;
         }
         DAS_API void * das_get_jit_each ( TypeAnnotation *annotation ) {
-            return annotation->jitGetEach();
+            return annotation->jitGetEach().address;
         }
         DAS_API void * das_get_jit_at ( TypeAnnotation *annotation, int32_t indexType ) {
-            return annotation->jitGetAt(Type(indexType));
+            return annotation->jitGetAt(Type(indexType)).address;
         }
     }
 }
@@ -1240,10 +1260,19 @@ DAS_API int32_t jit_lib_run_once ( int32_t * guard, void ** env, void (*fn)() ) 
 }
 
 static int32_t jit_lib_run_in_frame ( das::Context * ctx, void (*tramp)(das::Context *, void *), void * frame, uint32_t frameSize ) {
+    if ( ctx->stack.sp()==ctx->stack.top() ) ctx->collectHeapIfMostlyFree();
     char * EP = nullptr, * SP = nullptr;
     const bool pushed = frameSize && ctx->stack.size();
     if ( pushed && !ctx->stack.push(frameSize, EP, SP) ) {
         return ctx->runWithCatch([&]() { ctx->throw_error("stack overflow: the library's frame does not fit the context stack"); }) ? 1 : 0;
+    }
+    if ( pushed ) {
+        das::Prologue * pp = (das::Prologue *) ctx->stack.sp();
+        pp->info = nullptr;
+        pp->fileName = nullptr;
+        pp->functionLine = nullptr;
+        pp->stackSize = int32_t(frameSize);
+        pp->flags = 0;
     }
     const int32_t ok = ctx->runWithCatch([&]() { tramp(ctx, frame); }) ? 1 : 0;
     if ( pushed ) ctx->stack.pop(EP, SP);
