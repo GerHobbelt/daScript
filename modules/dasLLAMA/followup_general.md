@@ -2344,7 +2344,7 @@
     scale at half (`ue4m3_half_f32`), the per-tensor `.scale` as the matmul epilogue
     (`ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale`) - with the CPU dot, grp repack and reference GEMV / tile bodies,
     the shared `Nv4GemvT` and `Nv4Cm2T` templates stamped on Vulkan (the per-op `KqBatchNv4` beside them) and CUDA, and
-    the kernel cells of both homes, the per-tensor factor riding each device scale row's pad word so the whole-model
+    the kernel cells of both homes, the per-tensor factor riding the device scale plane's word a superblock so the whole-model
     drivers serve it (the nv4 cm2 tiles race at Q4_0's time on both homes, `harness/gemm_cuda_vs_vulkan --only nv4,q40`).
     Not yet served: (1) the pp512 / tg128 rows on the 5060 Ti - the ModelOpt files keep BF16 k/v planes beside an nv4 q,
     which the whole-model drivers decline as mixed feeds, so a dense carrier with every plane nv4 is still to mint (the
@@ -2953,9 +2953,3 @@
     `records/m5.json` (metal/tuned, cpu/tuned, cpu/accel) hold for these two files were measured on the files they
     replace. Done = `gen_bench_records.das -- --workload tts` over the two files on each of the four boxes in the next
     release re-mint, each row's last board figure beside the new one in that re-mint's `PERF_LEDGER.md` entry.
-317. **Six test files still load their models apart from their models' blocks.** `tests/REVIEW.das`'s `UNFOLDED`
-    lists `test_dflash_drafter.das`, `test_embeddings.das`, `test_metal_batched_row.das`,
-    `test_metal_format_census.das`, `test_mlx_snapshot.das` and `test_mtp_gemma_drafter.das`, so the load-once check
-    prints their findings as held lines (`ARCHITECTURE_ENGINE_SUPPORT.md#test-load-once`). Done = each file's cells on
-    a form of their model's `with_cpu_and_gpu_model` call, or an `own_load` reason naming what no form can serve, and
-    `UNFOLDED` empty.

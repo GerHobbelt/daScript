@@ -40,6 +40,9 @@ struct ModelForm {
     //! the NextN draft seat unset for the load (`unset_rdec_draft`):
     //! the plan keeps the head off the device
     head_off : bool
+    //! the load asks the driver for a block drafter's round
+    //! (`set_gpu_resident_block_rounds_`)
+    block_rounds : bool
     //! the CUDA home's MMQ route pinned `CUDA_MMQ_OFF` for the load:
     //! the f16-fed cm2 tiles; no knob off the CUDA home
     mmq_off : bool
@@ -62,6 +65,16 @@ struct ModelForm {
     //! (`set_cuda_window_fault_`): the driver arms without the window
     //! chain's planes; no knob off the CUDA home
     cuda_window_fault : bool
+    //! the CUDA home's head-warm fault seat pinned through the form
+    //! (`set_cuda_head_warm_fault_`): the NextN head's prompt warm, whose
+    //! planes are taken at its first window, declines; no knob off the
+    //! CUDA home
+    cuda_head_warm_fault : bool
+    //! the CUDA home's FP4-chain fault seat pinned through the form
+    //! (`set_cuda_mmq_fault_`): the FP4 expert chain's planes, taken
+    //! where the routed block's stacks are sized, read as having found
+    //! no room; no knob off the CUDA home
+    cuda_mmq_fault : bool
     //! a CPU form whose cells assert on its load alone: it loads on
     //! every box, where no device form runs too; on a load the body
     //! sees once a codec, true on the first codec's pass alone
@@ -80,6 +93,15 @@ struct ModelForm {
     //! a device form whose last cell drops the device model
     //! (`device_drop_cell`): the driver held armed up to that cell
     drops_device : bool
+    //! a form on the Metal home (`metal_form`), on a das_metal build: no
+    //! CPU load (`on_gpu` holds) and no whole-model driver's
+    on_metal : bool
+    //! a Metal form loads the file's served image (`load_model_cached`),
+    //! else its blob twin (`blob_twin`)
+    metal_image : bool
+    //! a Metal form loads and runs under `MetalMode.required`, else
+    //! `when_available`; a served image always does
+    metal_required : bool
 }
 
 //! a device form on the environment's mirror codec
@@ -89,13 +111,43 @@ def device_form(ring : bool = true; gather : bool = true; regions : int64 = 0l; 
                 mmq_off : bool = false; host_ctx : int64 = 0l; fuse_bisect : int64 = -1l;
                 perop : bool = false; pool_slots : int64 = 0l; strict_ctx : bool = false;
                 cuda_window_fault : bool = false; mtp_head : string = "";
-                drops_device : bool = false) : ModelForm =>
+                drops_device : bool = false; cuda_head_warm_fault : bool = false;
+                block_rounds : bool = false; cuda_mmq_fault : bool = false) : ModelForm =>
     ModelForm(on_gpu = true, kv = KVDtype.f16, kv_asked = false, ring = ring, gather = gather,
         quant = QuantMode.q8, regions = regions, host = host, split_forms = split_forms, ctx = ctx,
         host_layers = host_layers, pf_stream = pf_stream, pf_window_rows = pf_window_rows,
         mtp_depth = mtp_depth, head_off = head_off, mmq_off = mmq_off, host_ctx = host_ctx,
         fuse_bisect = fuse_bisect, perop = perop, pool_slots = pool_slots, strict_ctx = strict_ctx,
-        cuda_window_fault = cuda_window_fault, mtp_head = mtp_head, drops_device = drops_device)
+        cuda_window_fault = cuda_window_fault, mtp_head = mtp_head, drops_device = drops_device,
+        cuda_head_warm_fault = cuda_head_warm_fault, block_rounds = block_rounds,
+        cuda_mmq_fault = cuda_mmq_fault)
+
+//! a form on the Metal home: the file's blob twin (`blob_twin`: the q8 load turned into the blob the Metal drivers serve)
+//! under `MetalMode.when_available` - `required` where asked - or, `image`, its served image (`load_model_cached` under
+//! `MetalMode.required`, the metal-blob `.dlim` minted beside the file where none stands); the context cut to `ctx` (0 the
+//! call's). The mode holds through the form's cells
+def metal_form(image : bool = false; required : bool = false; ctx : int64 = 0l) : ModelForm =>
+    ModelForm(on_gpu = true, on_metal = true, metal_image = image, metal_required = image || required,
+        kv = KVDtype.f16, ring = true, gather = true, quant = QuantMode.q8, ctx = ctx,
+        pf_stream = true)
+
+//! the Metal mode a Metal form loads and runs under
+def metal_form_mode(f : ModelForm) : MetalMode =>
+    f.metal_required ? MetalMode.required : MetalMode.when_available
+
+//! what a block's Metal pass does with an asked form
+enum MetalPass {
+    other   //! a form of another home: passed by
+    skip    //! a Metal form on a build that lacks the home: a skipped cell of its own
+    load    //! a Metal form the build serves: its load and its cells
+}
+
+//! what a block's Metal pass does with the asked form `f`, `lacks` what the build lacks for the Metal home (`metal_build_why`,
+//! "" where it serves)
+def metal_pass(f : ModelForm; lacks : string) : MetalPass {
+    return MetalPass.other if (!f.on_metal)
+    return empty(lacks) ? MetalPass.load : MetalPass.skip
+}
 
 //! the form `f` with its mirror asking the codec `kv` (`with_gpu_kv_dtype`): `device_form(...) |> asking(kv)`
 def asking(f : ModelForm; kv : KVDtype) : ModelForm {
@@ -151,11 +203,15 @@ def codec_pass(load : ModelForm; kv : KVDtype; first : bool) : ModelForm {
     return f
 }
 
+//! a form of the Vulkan or CUDA device home: on the GPU and not on Metal
+def on_device_home(f : ModelForm) : bool => f.on_gpu && !f.on_metal
+
 //! the driver's default form on the device: the environment's codec, the rings, the token gather, the load's own regions,
 //! context and planes
-def device_default(f : ModelForm) : bool => (f.on_gpu && !f.kv_asked && f.ring && f.gather && f.regions == 0l && !f.host && !f.split_forms
+def device_default(f : ModelForm) : bool => (on_device_home(f) && !f.kv_asked && f.ring && f.gather && f.regions == 0l && !f.host && !f.split_forms
     && f.ctx == 0l && f.mtp_depth == 0l && !f.head_off && !f.mmq_off && f.host_ctx == 0l && f.fuse_bisect < 0l
-    && !f.perop && f.pool_slots == 0l && !f.strict_ctx && !f.cuda_window_fault && empty(f.mtp_head))
+    && !f.perop && f.pool_slots == 0l && !f.strict_ctx && !f.cuda_window_fault && !f.cuda_head_warm_fault && empty(f.mtp_head)
+    && !f.block_rounds && !f.cuda_mmq_fault)
 
 //! which side of a block's default pair a form is (`main_side`)
 enum MainSide {
@@ -213,7 +269,7 @@ def form_owed(f : ModelForm; mark : FormMark; device_ran : bool) : FormOwed {
 //! rail is on: every expert on the device (a lane bakes its
 //! host-layers split and its pool), no host planes, and no fault seat
 //! (the seat's load streams the file)
-def is_lane_form(f : ModelForm) : bool => (f.on_gpu && !f.host && f.host_layers == 0l && !f.perop && f.pool_slots == 0l
+def is_lane_form(f : ModelForm) : bool => (on_device_home(f) && !f.host && f.host_layers == 0l && !f.perop && f.pool_slots == 0l
     && !f.cuda_window_fault && empty(f.mtp_head))
 
 //! a CPU form as its messages name it
@@ -226,9 +282,22 @@ def private cpu_form_name(f : ModelForm) : string {
     return "the CPU form ({f.kv} sessions{loader})"
 }
 
+//! a Metal form as its messages name it
+def private metal_form_name(f : ModelForm) : string =>
+    "the Metal form (the {f.metal_image ? "served image" : "blob twin"}, {metal_form_mode(f)})"
+
+//! what a form's load does about speculation, as `form_name` words it
+def private speculation_note(f : ModelForm) : string
+    => f.head_off ? ", the NextN head off the device" : (f.block_rounds ? ", a block drafter's round asked" : "")
+
 //! the form as its messages name it
 def form_name(f : ModelForm) : string {
     return cpu_form_name(f) if (!f.on_gpu)
+    return f.on_metal ? metal_form_name(f) : device_form_name(f)
+}
+
+//! a device form as its messages name it
+def private device_form_name(f : ModelForm) : string {
     let regions = f.regions > 0l ? ", {f.regions} regions" : ""
     let planes = f.host ? ", host planes" : ""
     let fuse = f.split_forms ? ", split forms" : ""
@@ -236,17 +305,19 @@ def form_name(f : ModelForm) : string {
     let experts = f.host_layers > 0l ? ", {f.host_layers} routed layers on the host{stream}" : ""
     let window = f.pf_window_rows > 0l ? ", {f.pf_window_rows}-row prompt windows" : ""
     let depth = f.mtp_depth > 0l ? ", depth {f.mtp_depth}" : ""
-    let head = f.head_off ? ", the NextN head off the device" : ""
+    let speculation = speculation_note(f)
     let mmq = f.mmq_off ? ", the MMQ route off" : ""
     let host_ctx = f.host_ctx > 0l ? ", {f.host_ctx}-position host sessions" : ""
     let bisect = f.fuse_bisect >= 0l ? ", fuse bisect {f.fuse_bisect}" : ""
     let heat = f.pool_slots > 0l ? ", {f.pool_slots} pool slots" : ""
     let whole = f.strict_ctx ? ", the context asked whole" : ""
-    let fault = f.cuda_window_fault ? ", the window-fault seat" : ""
+    let window_fault = f.cuda_window_fault ? ", the window-fault seat" : ""
+    let head_fault = f.cuda_head_warm_fault ? "{window_fault}, the head-warm fault seat" : window_fault
+    let fault = f.cuda_mmq_fault ? "{head_fault}, the FP4-chain fault seat" : head_fault
     let pinned = empty(f.mtp_head) ? fault : "{fault}, the NextN head {base_name(f.mtp_head)}"
     let shape = "{f.ring ? "rings" : "flat"}, {f.gather ? "device gather" : "host embed"}"
     return "the per-op form ({f.kv} asked, the whole-model route off)" if (f.perop)
-    return "the device form ({f.kv} mirror, {shape}{regions}{planes}{fuse}{experts}{window}{depth}{head}{mmq}{host_ctx}{bisect}{heat}{whole}{pinned})"
+    return "the device form ({f.kv} mirror, {shape}{regions}{planes}{fuse}{experts}{window}{depth}{speculation}{mmq}{host_ctx}{bisect}{heat}{whole}{pinned})"
 }
 
 //! where a block's seconds went, a line a form: under `DAS_LOG_LEVEL=info`

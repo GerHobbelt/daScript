@@ -1232,7 +1232,7 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     // the per-expert streamed chain's by-row gather and combine: the whole-model driver's streamed layers dispatch them, and
     // no stocked carrier streams (every zoo MoE fits the card whole); their coverage is test_vkd_moe_gather_row and
     // test_vkd_combine_row in test_vulkan_kernels.das, the chain's test_vulkan_moe_cm2_split, and the model-level
-    // test_gpu_resident_moe_formats cells (large-tier, DASLLAMA_PARITY_FULL=1)
+    // test_gpu_resident_moe_formats cells (their models' categories, `--category`)
     "moe_gather_f16_row_cls_spv", "combine_row_cls_spv",
     // the Bergamot translation driver's step and attention stamps: the Vulkan serving census loads no translation model (its
     // Bergamot row, `cov_tower_bergamot`, serves on the Metal seat alone); their coverage is test_vkt_nmt and test_vkt_nmt_attn
@@ -1412,9 +1412,9 @@ let private VK_CENSUS_NEVER_DISPATCHED <- [
     "kq_gemv_iq4nl_n4_cls_spv", "kq_gemv_nv4_n4_cls_spv", "kq_gemv_iq2s_n4_cls_spv", "kq_gemv_iq2xs_n4_cls_spv", "kq_gemv_iq2xxs_n4_cls_spv",
     // the DFlash2 block drafter's pass, top-k and selector walk serve only a drafter attached beside a target, and no census
     // row loads one; their coverage is test_vkt_dflash_pass_kernels, test_vkt_dflash_topk and test_vkt_dflash_walk in
-    // test_vulkan_tower_kernels.das, the stocked carriers the E2B block's drafter form in test_gpu_resident_gemma4_e2b.das and
-    // the dflash-27b-discrete arm of test_dflash_drafter.das
-    "dflash_conv_cls_spv", "dflash_qkn_cls_spv", "dflash_attn_tile_cls_spv", "dflash_attn_merge_cls_spv", "dflash_topk_slices_cls_spv", "dflash_topk_merge_cls_spv",
+    // test_vulkan_tower_kernels.das, the stocked carriers the E2B block's drafter form in test_gpu_resident_gemma4_e2b.das (the
+    // tile a head) and the dflash-27b-discrete arm of test_dflash_drafter.das (the grouped tile in the tile a head's place)
+    "dflash_conv_cls_spv", "dflash_qkn_cls_spv", "dflash_attn_tile_cls_spv", "dflash_attn_tile_heads_cls_spv", "dflash_attn_merge_cls_spv", "dflash_topk_slices_cls_spv", "dflash_topk_merge_cls_spv",
     "dflash_walk_cls_spv",
     // the fused gate-up GEMV's N stamps serve only the N-row token command, which the zoo's one-region load never engages
     // (the batched rows need a region a row; the stocked regions files - test_gpu_resident_qwen3.das and the
