@@ -693,6 +693,8 @@ namespace das
                 bool    alwaysSafe : 1;
                 bool    generated : 1;
                 bool    userSaidItsSafe : 1;
+                bool    userSaidMove : 1;
+                bool    userSaidClone : 1;
             };
             uint32_t    genFlags = 0;
         };
@@ -1188,6 +1190,7 @@ namespace das
             if ( objModule->visibleEverywhere ) return true;
             return requireModule.find(objModule) != requireModule.end();
         }
+        friend struct daScriptEnvironment;
         friend DAS_CC_API bool compileBuiltinModule ( Module * module, const string & name, const unsigned char * const str, unsigned int str_len );
         static Module * require ( const string & name );
         static Module * requireEx ( const string & name, bool allowPromoted, const string & requireName = string(), const string & expectedFileName = string() );
@@ -1961,6 +1964,8 @@ namespace das
         uint64_t        dataWalkerStringLimit = 0;
         bool            g_modulesInitialized = false;
 
+        void join ( const daScriptEnvironment & other );
+
         static daScriptEnvironment *getBound();
         static void setBound(daScriptEnvironment *bnd);
         static daScriptEnvironment *exchangeBound(daScriptEnvironment *bnd);
@@ -1977,7 +1982,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 6
+    #define DAS_ABI_VERSION 7
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

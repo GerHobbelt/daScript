@@ -202,6 +202,29 @@ keeps pointing at the dead local - the callback then reads and frees through a s
 address. The `AudioChannel` constructor therefore only binds the source, and `new_channel`
 runs `init_in_place` on the heap object, which never moves afterwards.
 
+## Reverb taps sit inside their delay lines {#reverb-taps-inside-lines}
+
+`I3DL2Reverb::DelayLine` reads and writes its buffer with no bounds check, so every tap lands
+inside the line it reads.
+
+`SetReverbProperties` and `SetParameter` pass every value they are given through `Clamp`, which
+holds it in `[0, 1]` - the parameter's I3DL2 range - and turns NaN into 0, so no property a
+script passes moves a tap outside its line.
+
+`set_sample_rate` rejects a rate outside 1000 Hz to 1 MHz. Under 100 Hz the 10 ms lines hold no
+frame, and far above the range a line's frame count no longer fits 32 bits.
+
+`Get(offset)` wraps with one compare and takes an offset in `[0, length)`. `SetDelayTaps` keeps
+the early taps there: it limits the reflections delay to 0.3 s and the reverb delay to 0.1 s,
+the I3DL2 ranges the 407 ms and 400 ms early lines are sized for.
+
+The two early allpass lines are 4 ms long for taps of 3.25 and 3.53 ms.
+
+A late allpass tap is 67 or 75 ms x density x 0.93^p. At full Density it runs up to 0.9 ms past
+the whole-millisecond length of its line, so `PositionChanged` pads each late line with one
+more millisecond. A tap longer than its line wraps to a few frames, and the tail then decays
+in about half the asked time.
+
 ## Pause-exempt PCM {#pause-exempt-pcm}
 
 `play_sound_from_pcm` can opt a new two-dimensional PCM sound out of global pause.

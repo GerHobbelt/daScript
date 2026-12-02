@@ -170,18 +170,19 @@ void I3DL2Reverb::DelayLine::Advance() {
 }
 
 __forceinline void I3DL2Reverb::DelayLine::Set(float value) {
-	at(m_position) = value;
+	(*this)[m_position] = value;
 }
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
 float I3DL2Reverb::DelayLine::Get(int32_t offset) const {
-	offset = (offset + m_position) % m_length;
-	if(offset < 0)
-		offset += m_length;
-	return at(offset);
+	offset += m_position;
+	if(offset >= m_length)
+		offset -= m_length;
+	return (*this)[offset];
 }
 
 __forceinline float I3DL2Reverb::DelayLine::Get() const {
-	return at(m_delayPosition);
+	return (*this)[m_delayPosition];
 }
 
 I3DL2Reverb::I3DL2Reverb() {
@@ -401,18 +402,24 @@ static I3DL2ReverbProperties ReverbPresets[] = {
 	{ -1000,-4000, 1.49f,0.10f,  -449,0.007f,  1700,0.011f,100.0f,100.0f }, // Underwater
 };
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
+template<class T, class C>
+inline T Clamp(T val, const C lowerLimit, const C upperLimit) {
+	return val > lowerLimit ? (val < upperLimit ? val : upperLimit) : lowerLimit;
+}
+
 void I3DL2Reverb::SetReverbProperties(const I3DL2ReverbProperties & preset) {
-    m_param[kI3DL2ReverbRoom] = (preset.lRoom + 10000) / 10000.0f;
-    m_param[kI3DL2ReverbRoomHF] = (preset.lRoomHF + 10000) / 10000.0f;
+    m_param[kI3DL2ReverbRoom] = Clamp((preset.lRoom + 10000) / 10000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbRoomHF] = Clamp((preset.lRoomHF + 10000) / 10000.0f, 0.0f, 1.0f);
     m_param[kI3DL2ReverbRoomRolloffFactor] = 0.0f;
-    m_param[kI3DL2ReverbDecayTime] = (preset.flDecayTime - 0.1f) / 19.9f;
-    m_param[kI3DL2ReverbDecayHFRatio] = (preset.flDecayHFRatio - 0.1f) / 1.9f;
-    m_param[kI3DL2ReverbReflections] = (preset.lReflections + 10000) / 11000.0f;
-    m_param[kI3DL2ReverbReflectionsDelay] = preset.flReflectionsDelay / 0.3f;
-    m_param[kI3DL2ReverbReverb] = (preset.lReverb + 10000) / 12000.0f;
-    m_param[kI3DL2ReverbReverbDelay] = preset.flReverbDelay / 0.1f;
-    m_param[kI3DL2ReverbDiffusion] = preset.flDiffusion / 100.0f;
-    m_param[kI3DL2ReverbDensity] = preset.flDensity / 100.0f;
+    m_param[kI3DL2ReverbDecayTime] = Clamp((preset.flDecayTime - 0.1f) / 19.9f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDecayHFRatio] = Clamp((preset.flDecayHFRatio - 0.1f) / 1.9f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReflections] = Clamp((preset.lReflections + 10000) / 11000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReflectionsDelay] = Clamp(preset.flReflectionsDelay / 0.3f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReverb] = Clamp((preset.lReverb + 10000) / 12000.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbReverbDelay] = Clamp(preset.flReverbDelay / 0.1f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDiffusion] = Clamp(preset.flDiffusion / 100.0f, 0.0f, 1.0f);
+    m_param[kI3DL2ReverbDensity] = Clamp(preset.flDensity / 100.0f, 0.0f, 1.0f);
     m_param[kI3DL2ReverbHFReference] = (5000.0f - 20.0f) / 19980.0f;
     m_recalcParams = true;
 }
@@ -422,13 +429,6 @@ float I3DL2Reverb::GetParameter(int32_t index) {
 		return m_param[index];
 	}
 	return 0;
-}
-
-template<class T, class C>
-inline T Clamp(T val, const C lowerLimit, const C upperLimit) {
-	if(val < lowerLimit) return lowerLimit;
-	else if(val > upperLimit) return upperLimit;
-	else return val;
 }
 
 void I3DL2Reverb::SetParameter(int32_t index, float value) {
@@ -441,6 +441,7 @@ void I3DL2Reverb::SetParameter(int32_t index, float value) {
 	}
 }
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
 void I3DL2Reverb::PositionChanged() {
     for ( auto & fh : m_filterHist ) fh = 0;
 	m_prevL = 0;
@@ -448,21 +449,22 @@ void I3DL2Reverb::PositionChanged() {
 	m_remain = false;
 
     uint32_t sampleRate = static_cast<uint32_t>(m_effectiveSampleRate);
-    m_delayLines[0].Init(67, 5, sampleRate, m_delayTaps[0]);
-    m_delayLines[1].Init(62, 5, sampleRate, m_delayTaps[1]);
-    m_delayLines[2].Init(53, 5, sampleRate, m_delayTaps[2]);
-    m_delayLines[3].Init(43, 5, sampleRate, m_delayTaps[3]);
-    m_delayLines[4].Init(32, 5, sampleRate, m_delayTaps[4]);
-    m_delayLines[5].Init(22, 5, sampleRate, m_delayTaps[5]);
-    m_delayLines[6].Init(75, 5, sampleRate, m_delayTaps[6]);
-    m_delayLines[7].Init(69, 5, sampleRate, m_delayTaps[7]);
-    m_delayLines[8].Init(60, 5, sampleRate, m_delayTaps[8]);
-    m_delayLines[9].Init(48, 5, sampleRate, m_delayTaps[9]);
-    m_delayLines[10].Init(36, 5, sampleRate, m_delayTaps[10]);
-    m_delayLines[11].Init(25, 5, sampleRate, m_delayTaps[11]);
+    const int32_t latePadding = 5 + static_cast<int32_t>(sampleRate / 1000);
+    m_delayLines[0].Init(67, latePadding, sampleRate, m_delayTaps[0]);
+    m_delayLines[1].Init(62, latePadding, sampleRate, m_delayTaps[1]);
+    m_delayLines[2].Init(53, latePadding, sampleRate, m_delayTaps[2]);
+    m_delayLines[3].Init(43, latePadding, sampleRate, m_delayTaps[3]);
+    m_delayLines[4].Init(32, latePadding, sampleRate, m_delayTaps[4]);
+    m_delayLines[5].Init(22, latePadding, sampleRate, m_delayTaps[5]);
+    m_delayLines[6].Init(75, latePadding, sampleRate, m_delayTaps[6]);
+    m_delayLines[7].Init(69, latePadding, sampleRate, m_delayTaps[7]);
+    m_delayLines[8].Init(60, latePadding, sampleRate, m_delayTaps[8]);
+    m_delayLines[9].Init(48, latePadding, sampleRate, m_delayTaps[9]);
+    m_delayLines[10].Init(36, latePadding, sampleRate, m_delayTaps[10]);
+    m_delayLines[11].Init(25, latePadding, sampleRate, m_delayTaps[11]);
     m_delayLines[12].Init(0, 0, 0);	// Dummy for array index consistency with both tap and coefficient arrays
-    m_delayLines[13].Init(3, 0, sampleRate, m_delayTaps[13]);
-    m_delayLines[14].Init(3, 0, sampleRate, m_delayTaps[14]);
+    m_delayLines[13].Init(4, 0, sampleRate, m_delayTaps[13]);
+    m_delayLines[14].Init(4, 0, sampleRate, m_delayTaps[14]);
     m_delayLines[15].Init(407, 1, sampleRate);
     m_delayLines[16].Init(400, 1, sampleRate);
     m_delayLines[17].Init(10, 0, sampleRate, -1);
@@ -490,6 +492,7 @@ void I3DL2Reverb::RecalculateI3DL2ReverbParams() {
 	m_recalcParams = false;
 }
 
+// modules/dasAudio/ARCHITECTURE.md#reverb-taps-inside-lines
 void I3DL2Reverb::SetDelayTaps() {
 	// Early reflections
 	static constexpr float delays[] = {
@@ -498,8 +501,8 @@ void I3DL2Reverb::SetDelayTaps() {
 	};
 
 	const float sampleRate = m_effectiveSampleRate;
-	const float reflectionsDelay = ReflectionsDelay();
-	const float reverbDelay = max(ReverbDelay(), 5.0f / 1000.0f);
+	const float reflectionsDelay = min(max(ReflectionsDelay(), 0.0f), 0.3f);
+	const float reverbDelay = min(max(ReverbDelay(), 5.0f / 1000.0f), 0.1f);
 	m_earlyTaps[0][0] = static_cast<int32_t>((reverbDelay + reflectionsDelay + 7.0f / 1000.0f) * sampleRate);
 	for(uint32_t i = 1; i < 12; i++) {
 		m_earlyTaps[i % 2u][i / 2u] = static_cast<int32_t>((reverbDelay * delays[i] + reflectionsDelay) * sampleRate);
