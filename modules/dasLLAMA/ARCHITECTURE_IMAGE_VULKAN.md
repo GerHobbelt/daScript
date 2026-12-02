@@ -1,7 +1,7 @@
 # dasLLAMA Architecture - the prepared-image rail, the vulkan lane's mint
 
-Companion to `ARCHITECTURE_IMAGE.md`; this document carries one section, `ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`,
-cited by its anchor.
+Companion to `ARCHITECTURE_IMAGE.md`; this document carries two sections, `ARCHITECTURE_IMAGE_VULKAN.md#image-vulkan-mint`
+and `ARCHITECTURE_IMAGE_VULKAN.md#lane-file-read`, each cited by its anchor.
 
 ### The vulkan lane is minted off the gguf by its own walk {#image-vulkan-mint}
 
@@ -16,7 +16,7 @@ does, since the lane the walk mints is mapped and armed right after and a device
 dropped; the pinned stacks a live walk would build are the model's streamed experts whole, which is what a 64 GB box has
 no room for beside the lane. A model's PLE n-gram table (`ngram_tab`, the largest raw plane a model carries) rides the
 same rail: the streamed load leaves it on the mapping (`ngram_stream_source`) and its plane's turn writes it straight off
-the gguf (`gguf_stream_tensor_raw`), sized into the save's reserve, so the table never has a copy in RAM either.
+the gguf a group at a time (`gguf_stream_tensor_raw_no_read_ahead`, `stream_ngram_table`), sized into the save's reserve, so the table never has a copy in RAM either.
 `utils/dasllama-convert --stream -f vulkan` is this rail under the dry bake arm, not a rail of its own
 (`REVIEW_MEMORY.md`). An entry's source is the run of streamed jobs that together hold its elements - one job, or the adjacent jobs a MoE
 stack takes when the loader records it one expert at a time (`stream_job_span`) - transcoded into a view of the model's
@@ -84,7 +84,7 @@ the device holds (`VkBakeRole.expert`) or streams (`VkBakeRole.expert_stream`) h
 reads a streamed stack off its pinned mirror (`ARCHITECTURE_GPU_VULKAN_STREAM.md#streamed-layer-arena`); a host layer
 whose expert format no row-major kernel reads fails the load by name (`resident_host_fmt_unread`). A lane with
 per-layer embeddings keeps the model projection as the discrete homes' f16 rows (`ple16blob`, uploaded as stored) and holds its table on
-the device alone: a call that brings no token id is refused by name at the host's gather (`ple_gather_row`). A walk
+the device alone: a call that brings no token id is refused by name at the host's gather (`ple_gather_row`). A lane of routed experts holds its router rows as halves beside the f32 rows (`router16blob`: the window's f16 router GEMM reads the halves, the token's GEMV the f32), and a lane with an indexer holds the indexer's projection rows as halves (`qsa16blob`, the one projection plane on the device); the load reads both off the file's rows and the arm uploads them as stored. A walk
 region neither the lane's twin nor the mint's source holds - the plan diverged from the lane's - panics by name
 (`moe_gpu_gather`): no region is ever gathered off the CPU's planes.
 
@@ -97,7 +97,12 @@ onto the card with no lane written (`load_gguf_live`), or the load fails naming 
 The slice walk reads each baked plane off the lane file into the upload's staging (`vk_slice_from_file`), not out of the
 mapping, so the twin's mapped pages are never faulted: after a load the process holds the sections the host reads - the
 f32 rows, the untied token table, the plan, the offset tables - and nothing of the twin but a tied table's classifier entry,
-which the CPU embed reads in place. The mapping stays for those
+which the CPU embed reads in place. The twin lies in the file in the walk's order, and three things keep the walk from
+waiting on the read. Jobs read the mapped twin ahead of the plane being read (`slice_read_ahead`: `prefetch_map` over
+`SLICE_AHEAD_CHUNK` spans, `SLICE_AHEAD_BYTES` past the plane), which brings those bytes into the file cache and none
+of them into the working set; the jobs join where the walk ends. A plane's read is cut over up to `DASLLAMA_LANE_READERS`
+readers, a file handle each (`vk_slice_read_span`). And the walk keeps one plane pair from a placed plane to the next
+(`overwrite_resize`, which keeps its capacity): a fresh pair a plane takes a first-touch fault for every page of the twin. The mapping stays for the host's
 sections and as the walk's other arm: a chunk-built image, a lane no file names and `DASLLAMA_LANE_READ=0`
 (`set_lane_read`) copy the planes out of it, and the walk's closing line counts the planes it copied and says why. A
 lane's file is named by its image's base (`vk_image_source_set`) and named again at every upload
