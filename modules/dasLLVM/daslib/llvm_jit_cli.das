@@ -34,6 +34,10 @@ struct public JitCliOptions {
     @clarg_doc = "JIT (host-target -exe): link with LTO. Such an exe builds split (one partition a das module) with bitcode partitions, and the link runs regular LTO at level 3 so code inlines across das modules and, with --jit-static over bitcode runtime archives, into the runtime: lld-link takes /opt:lldlto=3, a POSIX build links through clang++-<bundled LLVM major> (or a clang++ at least that new) with -flto -O3, and without such a driver the exe links without LTO. --jit-split-modules=0 builds one unit, which links without LTO"
     lto : Option<bool>
 
+    @clarg_name = "jit-aot-lto"
+    @clarg_doc = "AOT objects (jit_emit_object) hold LLVM IR instead of machine code, for a host whose link runs LTO; the host linker must read the IR of this LLVM version. Same as DAS_JIT_AOT_LTO"
+    aot_lto : Option<bool>
+
     @clarg_short = "g"
     @clarg_name = "jit-debug"
     @clarg_doc = "JIT: emit debug info / symbols"
@@ -92,6 +96,10 @@ struct public JitCliOptions {
     @clarg_name = "jit-sanitize"
     @clarg_doc = "JIT: instrument the emitted IR - address runs LLVM's asan pass, undefined runs LLVM's bounds check on every access to an object of known size, which reports through the ubsan runtime; address,undefined combines them and none turns both off. With no list, a daslang built under a sanitizer instruments with its own. The code calls the sanitizer runtime, so the host daslang must be built with it (-DDAS_USE_SANITIZER); an -exe or -lib links with -fsanitize= for the host's sanitizers and the requested ones, through clang++ unless --jit-path-to-linker names another driver. Script-level pin: options jit_sanitize = \"address\""
     sanitize : Option<string>
+
+    @clarg_name = "jit-wrappers"
+    @clarg_doc = "JIT: the wrapper the interpreter calls, for a JIT function nothing outside JIT code needs. wrapper keeps the real one; panic replaces it with one that fails naming the function, so LLVM sees every caller; auto does that unless an interpreted function or a global uses the function. Exported, init and finalize, macro, address-taken, lambda, generator and pinvoke functions and structure initializers always keep the real one. Default: wrapper for an AOT object or an AOT host, panic for -exe and -lib, auto for a JIT run"
+    wrappers : Option<string>
 
     @clarg_name = "jit-linker-string"
     @clarg_doc = "JIT: extra args inserted verbatim into the host linker cmd. POSIX/mingw drive a compiler driver (e.g. -fsanitize=undefined works); Windows-MSVC drives lld-link, so pass link.exe-style flags."
