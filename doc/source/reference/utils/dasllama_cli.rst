@@ -95,7 +95,9 @@ Flags
 ``<command> --help`` prints the command's own flags, then the groups it takes
 (from the source tree ``-?`` or ``--show-help``, since the daslang host takes
 ``--help`` for itself). The shared flags are the server's knobs under the
-server's names; the config file fills whatever they leave empty (below).
+server's names; the config file fills whatever they leave empty (below). An argument
+no flag of the command claims - a flag and its value passed as one argument
+(``"--gpu metal"``), or another command's flag - is refused, naming it.
 
 .. list-table:: Shared flags (every command)
    :header-rows: 1
@@ -321,7 +323,7 @@ server's names; the config file fills whatever they leave empty (below).
    * - ``--script``
      - Read the sentences from this file instead of the terminal, one a line (slash commands work); the translation follows each
    * - ``--exact``
-     - Serve the weights widened to f32 - the CPU home's lane, a GPU home refuses it by name: pass ``--gpu off`` with it (default: the Q8_0 lane, the faster one)
+     - Serve the weights widened to f32 - the CPU home's lane: the run serves on the CPU unless ``--gpu`` names a GPU home, which refuses the lane by name (default: the Q8_0 lane, the faster one)
    * - ``--tts``
      - A TTS model GGUF: speaks every translation from the start, ``translation_<n>.wav`` under ``--out-dir`` (``/speak off`` stops, ``/speak on`` resumes); pick one that speaks the target language
    * - ``--voice`` / ``-v``
